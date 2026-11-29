@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -88,33 +89,7 @@ func (m *Manager) findInstanceForFilePath(ctx context.Context, filePath string, 
 	// An instance that cannot be scored (no client, or its root folders could
 	// not be read) might share the winning root folder, so it must not drop out
 	// silently: when it is of the same type as the winner, the lookup is refused.
-	bestScore := 0
-	var tied []rootCandidate
-	var unscored []unscoredInstance
-	for _, instance := range allInstances {
-		if !instance.Enabled {
-			continue
-		}
-
-		client, err := m.clients.GetOrCreateClient(instance)
-		if err != nil {
-			unscored = append(unscored, unscoredInstance{instanceType: instance.Type, instanceName: instance.Name, err: err})
-			continue
-		}
-		score, err := m.managesFile(ctx, instance.Type, client, filePath)
-		if err != nil {
-			unscored = append(unscored, unscoredInstance{instanceType: instance.Type, instanceName: instance.Name, err: err})
-			continue
-		}
-		candidate := rootCandidate{instanceType: instance.Type, instanceName: instance.Name, client: client}
-		switch {
-		case score > bestScore:
-			bestScore = score
-			tied = []rootCandidate{candidate}
-		case score > 0 && score == bestScore:
-			tied = append(tied, candidate)
-		}
-	}
+	bestScore, tied, unscored := m.scoreRootFolders(ctx, allInstances, filePath)
 	if bestScore > 0 {
 		if err := refuseIfUnscoredPeer(ctx, tied, unscored, filePath); err != nil {
 			return "", "", err
@@ -215,6 +190,40 @@ func (m *Manager) findInstanceForFilePath(ctx context.Context, filePath string, 
 	return "", "", fmt.Errorf("no ARR instance found managing file path: %s", filePath)
 }
 
+// scoreRootFolders scores every enabled instance's root folders against
+// filePath (see rootFolderScore). It returns the best score, the instances
+// that reach it, and the enabled instances that could not be scored.
+func (m *Manager) scoreRootFolders(ctx context.Context, allInstances []*model.ConfigInstance, filePath string) (int, []rootCandidate, []unscoredInstance) {
+	bestScore := 0
+	var tied []rootCandidate
+	var unscored []unscoredInstance
+	for _, instance := range allInstances {
+		if !instance.Enabled {
+			continue
+		}
+
+		client, err := m.clients.GetOrCreateClient(instance)
+		if err != nil {
+			unscored = append(unscored, unscoredInstance{instanceType: instance.Type, instanceName: instance.Name, err: err})
+			continue
+		}
+		score, err := m.managesFile(ctx, instance.Type, client, filePath)
+		if err != nil {
+			unscored = append(unscored, unscoredInstance{instanceType: instance.Type, instanceName: instance.Name, err: err})
+			continue
+		}
+		candidate := rootCandidate{instanceType: instance.Type, instanceName: instance.Name, client: client}
+		switch {
+		case score > bestScore:
+			bestScore = score
+			tied = []rootCandidate{candidate}
+		case score > 0 && score == bestScore:
+			tied = append(tied, candidate)
+		}
+	}
+	return bestScore, tied, unscored
+}
+
 // rootCandidate is an instance whose root folder claims a file.
 type rootCandidate struct {
 	instanceType string
@@ -301,6 +310,10 @@ func (m *Manager) resolveRootFolderTie(ctx context.Context, tied []rootCandidate
 // enough, because two instances can each have a series in the same folder.
 // Other types cannot be checked and report false. An error means the library
 // could not be read, which is not the same as false.
+//
+// The library is read fresh, not from the ten-minute cache: after a file
+// moves from one instance to another, cached data would still name the old
+// instance as the only holder.
 func (m *Manager) holdsPath(ctx context.Context, c rootCandidate, filePath string) (bool, error) {
 	if m.data == nil {
 		return false, errors.New("no library data source")
@@ -312,7 +325,7 @@ func (m *Manager) holdsPath(ctx context.Context, c rootCandidate, filePath strin
 		if !ok {
 			return false, errors.New("not a Radarr client")
 		}
-		movies, err := m.data.GetMovies(ctx, rc, c.instanceName)
+		movies, err := m.data.RefreshMovies(ctx, rc, c.instanceName)
 		if err != nil {
 			return false, err
 		}
@@ -328,7 +341,7 @@ func (m *Manager) holdsPath(ctx context.Context, c rootCandidate, filePath strin
 		if !ok {
 			return false, errors.New("not a Sonarr client")
 		}
-		seriesList, err := m.data.GetSeries(ctx, sc, c.instanceName)
+		seriesList, err := m.data.RefreshSeries(ctx, sc, c.instanceName)
 		if err != nil {
 			return false, err
 		}
@@ -336,7 +349,7 @@ func (m *Manager) holdsPath(ctx context.Context, c rootCandidate, filePath strin
 			if series == nil || series.Path == "" || rootFolderScore(filePath, series.Path) == 0 {
 				continue
 			}
-			files, err := m.data.GetEpisodeFiles(ctx, sc, c.instanceName, series.ID)
+			files, err := m.data.RefreshEpisodeFiles(ctx, sc, c.instanceName, series.ID)
 			if err != nil {
 				return false, err
 			}
@@ -536,12 +549,14 @@ func (m *Manager) radarrHasFile(ctx context.Context, client *radarr.Radarr, inst
 		return false, err
 	}
 
+	relativePath = filepath.ToSlash(relativePath)
 	strippedRelative := strings.TrimSuffix(relativePath, ".strm")
 
 	for _, movie := range movies {
 		if movie.HasFile && movie.MovieFile != nil {
-			if strings.HasSuffix(movie.MovieFile.Path, relativePath) ||
-				strings.HasSuffix(strings.TrimSuffix(movie.MovieFile.Path, filepath.Ext(movie.MovieFile.Path)), strippedRelative) {
+			moviePath := filepath.ToSlash(movie.MovieFile.Path)
+			if hasPathSuffix(moviePath, relativePath) ||
+				hasPathSuffix(strings.TrimSuffix(moviePath, filepath.Ext(moviePath)), strippedRelative) {
 				return true, nil
 			}
 		}
@@ -561,14 +576,30 @@ func (m *Manager) sonarrHasFile(ctx context.Context, client clients.SonarrClient
 	relativePath = filepath.ToSlash(relativePath)
 	strippedRelative := strings.TrimSuffix(relativePath, ".strm")
 
+	components := strings.Split(strings.Trim(strippedRelative, "/"), "/")
 	for _, series := range seriesList {
-		// Check if the series folder name is part of the relative path
-		folderName := filepath.Base(series.Path)
-		if strings.Contains(relativePath, folderName) || strings.Contains(strippedRelative, folderName) {
+		if series == nil || series.Path == "" {
+			continue
+		}
+		// The series folder name must be a whole component of the relative
+		// path: a series in "Show" must not claim "Show Two/Season 01/...".
+		folderName := filepath.Base(filepath.ToSlash(series.Path))
+		if slices.Contains(components, folderName) {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+// hasPathSuffix reports whether p ends with suffix on a path-component
+// boundary: "/movies/Film/Film.mkv" ends with "Film/Film.mkv" but
+// "/movies/OtherFilm.mkv" does not end with "Film.mkv".
+func hasPathSuffix(p, suffix string) bool {
+	suffix = strings.TrimLeft(suffix, "/")
+	if suffix == "" {
+		return false
+	}
+	return p == suffix || strings.HasSuffix(p, "/"+suffix)
 }
 
 // TriggerFileRescan triggers a rescan for a specific file path through the appropriate ARR instance
@@ -690,7 +721,108 @@ func (m *Manager) TriggerScanForFile(ctx context.Context, filePath string) error
 	if err != nil {
 		return err
 	}
+	return m.triggerScanOnInstance(ctx, instanceType, instanceName)
+}
 
+// TriggerScanForImport tells the ARR instance that grabbed a new import to
+// pick it up. It works like TriggerScanForFile, except when several instances
+// share the root folder. A freshly imported file may be in no library yet, or
+// still in the library of an instance that held it before, so in a shared root
+// the import's category decides first: the scan goes to the instances whose
+// configured category matches it. Without a matching category the strict
+// lookup runs, and when that cannot pick one, every candidate is scanned. The
+// scan only makes an instance look at its own download queue, so an instance
+// that did not grab the download does nothing with it. Repairs keep using the
+// strict lookup.
+func (m *Manager) TriggerScanForImport(ctx context.Context, filePath, category string) error {
+	candidates := m.sharedRootCandidates(ctx, filePath)
+	if byCategory := filterByCategory(candidates, category); len(byCategory) > 0 {
+		return m.scanImportTargets(ctx, filePath, category, byCategory)
+	}
+	instanceType, instanceName, err := m.findInstanceForFilePath(ctx, filePath, "")
+	if err == nil {
+		return m.triggerScanOnInstance(ctx, instanceType, instanceName)
+	}
+	if !errors.Is(err, errAmbiguousInstance) || len(candidates) == 0 {
+		return err
+	}
+	return m.scanImportTargets(ctx, filePath, category, candidates)
+}
+
+func (m *Manager) scanImportTargets(ctx context.Context, filePath, category string, targets []*model.ConfigInstance) error {
+	names := make([]string, 0, len(targets))
+	for _, t := range targets {
+		names = append(names, t.Name)
+	}
+	slog.InfoContext(ctx, "Import in a root folder shared by several instances; scanning the likely owners",
+		"file_path", filePath, "category", category, "instances", names)
+	var errs []error
+	for _, t := range targets {
+		if scanErr := m.triggerScanOnInstance(ctx, t.Type, t.Name); scanErr != nil {
+			slog.WarnContext(ctx, "Could not scan a candidate instance for a new import",
+				"instance", t.Name, "file_path", filePath, "error", scanErr)
+			errs = append(errs, fmt.Errorf("%s: %w", t.Name, scanErr))
+		}
+	}
+	// One candidate reached is enough for the owner to pick the import up, so
+	// only a failure on every candidate is returned; each one is logged above.
+	if len(errs) == len(targets) {
+		return errors.Join(errs...)
+	}
+	return nil
+}
+
+// sharedRootCandidates returns the instances a file in a shared root folder
+// may belong to: the instances tied on the best root folder plus the ones of
+// the same type that could not be scored. It returns nil when the root folder
+// is not shared, that is when one instance wins and every instance of its type
+// could be scored.
+func (m *Manager) sharedRootCandidates(ctx context.Context, filePath string) []*model.ConfigInstance {
+	bestScore, tied, unscored := m.scoreRootFolders(ctx, m.instances.GetAllInstances(), filePath)
+	if bestScore == 0 {
+		return nil
+	}
+	types := make(map[string]bool, len(tied))
+	var all []*model.ConfigInstance
+	add := func(instanceType, instanceName string) {
+		if inst := m.instances.GetInstance(instanceType, instanceName); inst != nil && inst.Enabled {
+			all = append(all, inst)
+		}
+	}
+	for _, c := range tied {
+		types[c.instanceType] = true
+		add(c.instanceType, c.instanceName)
+	}
+	for _, u := range unscored {
+		if types[u.instanceType] {
+			add(u.instanceType, u.instanceName)
+		}
+	}
+	if len(all) < 2 {
+		return nil
+	}
+	return all
+}
+
+// filterByCategory returns the instances whose configured category matches
+// category. An empty category matches none.
+func filterByCategory(instances []*model.ConfigInstance, category string) []*model.ConfigInstance {
+	category = strings.Trim(category, "/")
+	if category == "" {
+		return nil
+	}
+	var out []*model.ConfigInstance
+	for _, inst := range instances {
+		if strings.EqualFold(strings.Trim(inst.Category, "/"), category) {
+			out = append(out, inst)
+		}
+	}
+	return out
+}
+
+// triggerScanOnInstance makes one instance check its download queue
+// (RefreshMonitoredDownloads), in the background.
+func (m *Manager) triggerScanOnInstance(ctx context.Context, instanceType, instanceName string) error {
 	instance, err := m.instances.FindConfigInstance(instanceType, instanceName)
 	if err != nil {
 		return err
