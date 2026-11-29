@@ -441,6 +441,14 @@ func (hc *HealthChecker) judgeValidation(ctx context.Context, prep preparedCheck
 		event.Details = healthyDetails
 	}
 
+	// A peer import also gets a header sample (optional hook): the STAT sweep
+	// cannot see a size or offset lie. It runs before the known-holes verdict,
+	// so a bundle with bad headers fails instead of ending as degraded.
+	if bad := hc.verifyPeerHeaders(ctx, prep, event); bad != nil {
+		bad.Stats = event.Stats
+		return *bad
+	}
+
 	// A clean STAT sample never overrides observed misses: persisted known
 	// holes (from playback padding) that no patch covers keep the file
 	// degraded instead of letting this sweep mark it healthy. The hole map is
@@ -475,13 +483,6 @@ func (hc *HealthChecker) judgeValidation(ctx context.Context, prep preparedCheck
 		}
 		event.Details = details.Marshal()
 		return event
-	}
-
-	// A peer import also gets a header sample (optional hook): the STAT sweep
-	// cannot see a size or offset lie.
-	if bad := hc.verifyPeerHeaders(ctx, prep, event); bad != nil {
-		bad.Stats = event.Stats
-		return *bad
 	}
 
 	// Only a consumer of the notice needs the patch summary, and only for a

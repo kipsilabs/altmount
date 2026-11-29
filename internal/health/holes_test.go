@@ -384,3 +384,25 @@ func TestHealthCheckIneligibleFileCleanSweepIsHealthy(t *testing.T) {
 	event := env.cleanSweep(t, prep)
 	require.Equal(t, EventTypeFileHealthy, event.Type, "err: %v", event.Error)
 }
+
+type mismatchHeaders struct{}
+
+func (mismatchHeaders) VerifyPeerHeaders(context.Context, string) error {
+	return fmt.Errorf("sampled part size: %w", ErrPeerLayoutMismatch)
+}
+
+// A peer import owing a full check whose headers contradict its layout fails
+// on the header sample, even when the file also has unrepaired known holes:
+// the known-holes verdict must not turn a bad bundle into a degraded one.
+func TestJudgeValidation_PeerHeaderMismatchWinsOverKnownHoles(t *testing.T) {
+	env := newHoleTestEnv(t, "peer.mkv", 4*1024*1024, 1024)
+	require.NoError(t, env.ms.AddKnownHoles(env.filePath, []holes.Run{{Start: 5, Count: 1}}, env.cfg.ProviderFingerprint()))
+	env.checker.SetPeerHeaderVerifier(mismatchHeaders{})
+
+	event := env.checker.CheckFile(context.Background(), env.filePath, CheckOptions{
+		FullCheckFiles: map[string]struct{}{env.filePath: {}},
+	})
+	require.Equal(t, EventTypeFileCorrupted, event.Type)
+	require.ErrorIs(t, event.Error, ErrPeerLayoutMismatch)
+	require.NotNil(t, event.Stats)
+}
