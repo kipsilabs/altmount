@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -107,10 +108,11 @@ func queueItemDisplayName(item *database.ImportQueueItem) string {
 	if item == nil {
 		return ""
 	}
-	name := item.NzbPath
-	if i := strings.LastIndexAny(name, `/\`); i >= 0 {
-		name = name[i+1:]
-	}
+	// filepath.Base matches the OS path separator only, so a legal Linux
+	// filename containing a backslash keeps it. The matching normalisers in
+	// this package stay separator-agnostic on purpose, for paths written on
+	// another platform.
+	name := filepath.Base(item.NzbPath)
 	if strings.HasSuffix(strings.ToLower(name), ".gz") {
 		name = name[:len(name)-3]
 	}

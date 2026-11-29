@@ -68,6 +68,27 @@ func TestQueueItemDisplayNameLeavesNonStremioNames(t *testing.T) {
 	}
 }
 
+func TestQueueItemDisplayNameKeepsBackslashInLinuxFilename(t *testing.T) {
+	item := &database.ImportQueueItem{
+		NzbPath:    `/downloads/A\B.nzb`,
+		DownloadID: strPtr("radarr-release-guid"),
+	}
+	resp := ToQueueItemResponse(item)
+	assert.Equal(t, `A\B.nzb`, resp.NzbDisplayName,
+		"a backslash is a legal Linux filename character, not a separator")
+
+	stremioCandidate := stremioPlayCandidate{
+		SafeTitle:   `Show\Season.2026.1080p.WEB-DL`,
+		DownloadURL: "https://indexer.example/5/download",
+		Indexer:     "Indexer",
+		Source:      "prowlarr",
+	}
+	item = stremioQueueItemForDisplay(t, stremioCandidate)
+	resp = ToQueueItemResponse(item)
+	assert.Equal(t, stremioCandidate.SafeTitle+".nzb", resp.NzbDisplayName,
+		"a Stremio row keeps the backslash and trims only the importer hash")
+}
+
 func TestQueueItemDisplayNameLeavesStremioTitleHex(t *testing.T) {
 	candidate := stremioPlayCandidate{
 		SafeTitle:   "Cult.2026.2160p.WEB-DL.H.265-JeRi",
