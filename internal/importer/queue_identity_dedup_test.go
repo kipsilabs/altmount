@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/kipsilabs/altmount/internal/database"
@@ -28,6 +29,34 @@ func nzbWithSegmentBytes(name string, size int, segmentIDs ...string) string {
   </file>
 </nzb>
 `, name, segments)
+}
+
+// nzbTestFile is one payload file of a multi-file NZB fixture.
+type nzbTestFile struct {
+	name       string
+	size       int // per-segment bytes
+	segmentIDs []string
+}
+
+// nzbWithFiles builds a minimal NZB with one <file> per entry, each carrying one
+// segment per message-ID.
+func nzbWithFiles(files ...nzbTestFile) string {
+	var body strings.Builder
+	for _, file := range files {
+		segments := ""
+		for i, id := range file.segmentIDs {
+			segments += fmt.Sprintf(`<segment bytes="%d" number="%d">%s</segment>`, file.size, i+1, id)
+		}
+		fmt.Fprintf(&body, `  <file poster="x@x" date="1700000000" subject="%s (1/1)">
+    <groups><group>alt.binaries.test</group></groups>
+    <segments>%s</segments>
+  </file>
+`, file.name, segments)
+	}
+	return `<?xml version="1.0" encoding="UTF-8"?>
+<nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">
+` + body.String() + `</nzb>
+`
 }
 
 // writeNzb writes content into a unique temp directory and returns the path.
@@ -424,4 +453,65 @@ func TestNzbContentIdentityIgnoresFileOrder(t *testing.T) {
 
 	require.Equal(t, firstSize, secondSize)
 	require.Equal(t, firstIdentity, secondIdentity)
+}
+
+// TestNzbContentIdentityIgnoresMultiFileOrder pins the payload fingerprint to
+// the set of files, not to the order the NZB lists or names them in.
+func TestNzbContentIdentityIgnoresMultiFileOrder(t *testing.T) {
+	dir := t.TempDir()
+	firstPath := writeNzb(t, dir, "pack-a.nzb", nzbWithFiles(
+		nzbTestFile{name: "episode-one.mkv", size: 100, segmentIDs: []string{"ep1-a@example"}},
+		nzbTestFile{name: "episode-two.mkv", size: 200, segmentIDs: []string{"ep2-a@example"}},
+	))
+	secondPath := writeNzb(t, dir, "pack-b.nzb", nzbWithFiles(
+		nzbTestFile{name: "obfuscated-b.bin", size: 200, segmentIDs: []string{"ep2-a@example"}},
+		nzbTestFile{name: "obfuscated-a.bin", size: 100, segmentIDs: []string{"ep1-a@example"}},
+	))
+
+	firstSize, firstIdentity, err := (&Service{}).analyzeNzbForQueue(firstPath)
+	require.NoError(t, err)
+	secondSize, secondIdentity, err := (&Service{}).analyzeNzbForQueue(secondPath)
+	require.NoError(t, err)
+
+	require.Equal(t, firstSize, secondSize)
+	require.Equal(t, firstIdentity, secondIdentity)
+}
+
+// TestAddToQueueDoesNotMergePacksSharingLargestFileAndTotalSize covers the
+// season-pack case a largest-file fingerprint cannot tell apart: two packs with
+// the same feature and the same total payload size but different smaller
+// episodes. The second must import normally instead of borrowing the first
+// pack's storage.
+func TestAddToQueueDoesNotMergePacksSharingLargestFileAndTotalSize(t *testing.T) {
+	s, configDir := newDedupTestService(t)
+	ctx := context.Background()
+
+	pack := func(secondEpisodeSegment string) string {
+		return nzbWithFiles(
+			nzbTestFile{name: "Show.S01E01.mkv", size: 900, segmentIDs: []string{"feature-seg@example"}},
+			nzbTestFile{name: "Show.S01E02.mkv", size: 100, segmentIDs: []string{secondEpisodeSegment}},
+		)
+	}
+
+	firstPath := writeNzb(t, filepath.Join(configDir, "uploads"),
+		"Show.S01.1080p.WEB-DL-GRP.nzb", pack("episode-two-a@example"))
+	first, err := s.AddToQueue(ctx, firstPath, nil, nil, nil, nil, nil, nil)
+	require.NoError(t, err)
+	require.NotNil(t, first.ContentIdentity)
+	t.Cleanup(func() { _ = os.Remove(first.NzbPath) })
+	completeWithStorage(t, s, first, filepath.Join(configDir, "complete", "Show.S01"))
+
+	secondPath := writeNzb(t, filepath.Join(configDir, "uploads"),
+		"Show.S01.1080p.WEB-DL-GRP.REPACK.nzb", pack("episode-two-b@example"))
+	second, err := s.AddToQueue(ctx, secondPath, nil, nil, nil, nil, nil, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.Remove(second.NzbPath) })
+
+	require.Equal(t, *first.FileSize, *second.FileSize,
+		"the fixture must keep both packs' total payload size equal")
+	require.NotEqual(t, *first.ContentIdentity, *second.ContentIdentity,
+		"a differing smaller episode must change the payload identity")
+	require.Equal(t, database.QueueStatusPending, second.Status,
+		"a pack with different episodes must not be admitted as completed")
+	require.Nil(t, second.StoragePath)
 }
