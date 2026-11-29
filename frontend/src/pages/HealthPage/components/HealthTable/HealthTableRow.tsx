@@ -1,5 +1,6 @@
 import { Clock, Heart, HeartCrack, Loader, Wrench } from "lucide-react";
 import { memo, useMemo } from "react";
+import { PeerBadge } from "../../../../components/ui/PeerBadge";
 import { HealthBadge } from "../../../../components/ui/StatusBadge";
 import {
 	formatFutureTime,
@@ -9,6 +10,7 @@ import {
 import { type FileHealth, HealthPriority } from "../../../../types/api";
 import { parseRepairReason } from "../par2RepairReason";
 import { RepairFailureMessage } from "../RepairFailureMessage";
+import { technicalDetails } from "../technicalDetails";
 import { ArticleCheckProgress } from "./ArticleCheckProgress";
 import { ContentVerificationBadge } from "./ContentVerificationBadge";
 import { HealthItemActionsMenu } from "./HealthItemActionsMenu";
@@ -134,6 +136,10 @@ export const HealthTableRow = memo(function HealthTableRow({
 					<div>
 						<div className="flex flex-wrap items-center gap-2">
 							<div className="break-all font-bold">{item.file_path.split("/").pop() || ""}</div>
+							<PeerBadge
+								origin={item.peer_origin}
+								fullCheckPending={item.peer_full_check_pending}
+							/>
 							{item.indexer && (
 								<span className="badge badge-primary badge-xs shrink-0 border-primary/30 bg-primary/20 py-1.5 font-bold text-primary tracking-tight">
 									{item.indexer}
@@ -213,9 +219,13 @@ export const HealthTableRow = memo(function HealthTableRow({
 				{/* Show error_details for additional technical details. Gated on an
 				    actual error: a healthy record now carries a content-verification
 				    envelope, which the badge above already renders. */}
-				{item.last_error && item.error_details && item.error_details !== item.last_error && (
-					<div className="mt-1 break-all text-warning text-xs">Technical: {item.error_details}</div>
-				)}
+				{item.last_error &&
+					technicalDetails(item.error_details) &&
+					technicalDetails(item.error_details) !== item.last_error && (
+						<div className="mt-1 break-all text-warning text-xs">
+							Technical: {technicalDetails(item.error_details)}
+						</div>
+					)}
 			</td>
 			<td>
 				<div className="flex flex-col gap-1">

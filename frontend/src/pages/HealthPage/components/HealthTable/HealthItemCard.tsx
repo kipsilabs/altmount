@@ -9,6 +9,7 @@ import {
 	Wrench,
 } from "lucide-react";
 import { memo, useMemo, useState } from "react";
+import { PeerBadge } from "../../../../components/ui/PeerBadge";
 import { HealthBadge } from "../../../../components/ui/StatusBadge";
 import {
 	formatFutureTime,
@@ -19,6 +20,7 @@ import {
 import { type FileHealth, HealthPriority } from "../../../../types/api";
 import { parseRepairReason } from "../par2RepairReason";
 import { RepairFailureMessage } from "../RepairFailureMessage";
+import { technicalDetails } from "../technicalDetails";
 import { ArticleCheckProgress } from "./ArticleCheckProgress";
 import { ContentVerificationBadge } from "./ContentVerificationBadge";
 import { HealthItemActionsMenu } from "./HealthItemActionsMenu";
@@ -145,6 +147,10 @@ export const HealthItemCard = memo(function HealthItemCard({
 
 						{/* Quick Info Pills */}
 						<div className="mt-2 flex flex-wrap gap-2">
+							<PeerBadge
+								origin={item.peer_origin}
+								fullCheckPending={item.peer_full_check_pending}
+							/>
 							<HealthBadge status={item.status} isMasked={item.is_masked} />
 							{playbackImpact && <PlaybackImpactBadge impact={playbackImpact} />}
 							{errorDetails && <PartialCheckBadge details={errorDetails} />}
@@ -224,12 +230,16 @@ export const HealthItemCard = memo(function HealthItemCard({
 
 				{/* Gated on an actual error: a healthy record now carries a
 				    content-verification envelope, which the badge above renders. */}
-				{item.last_error && item.error_details && item.error_details !== item.last_error && (
-					<div className="alert alert-warning px-3 py-2">
-						<AlertCircle className="h-4 w-4 shrink-0" />
-						<span className="text-xs">Technical: {truncateText(item.error_details, 80)}</span>
-					</div>
-				)}
+				{item.last_error &&
+					technicalDetails(item.error_details) &&
+					technicalDetails(item.error_details) !== item.last_error && (
+						<div className="alert alert-warning px-3 py-2">
+							<AlertCircle className="h-4 w-4 shrink-0" />
+							<span className="text-xs">
+								Technical: {truncateText(technicalDetails(item.error_details) ?? "", 80)}
+							</span>
+						</div>
+					)}
 
 				{/* Expandable Details */}
 				<button

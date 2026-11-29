@@ -1,10 +1,67 @@
 package postprocessor
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/kipsilabs/altmount/internal/config"
+	"github.com/kipsilabs/altmount/internal/metadata"
 )
+
+type recordingVFSClient struct {
+	dirs []string
+}
+
+func (c *recordingVFSClient) RefreshDir(_ context.Context, _ string, dirs []string) error {
+	c.dirs = dirs
+	return nil
+}
+
+func (*recordingVFSClient) ForgetDir(context.Context, string, []string) error {
+	return nil
+}
+
+func TestNotifyVFSRefreshesDirectories(t *testing.T) {
+	for _, tc := range []struct {
+		path   string
+		isFile bool
+		want   []string
+	}{
+		{path: "/complete/tv/release.mkv/episode.mkv", isFile: true, want: []string{"complete/tv/release.mkv", "complete/tv", "complete"}},
+		{path: "/complete/tv/release.mkv", want: []string{"complete/tv/release.mkv", "complete/tv", "complete"}},
+		{path: "/episode.mkv", isFile: true, want: []string{"/"}},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			service := metadata.NewMetadataService(t.TempDir())
+			if tc.isFile {
+				metaPath := service.GetMetadataFilePath(tc.path)
+				if err := os.MkdirAll(filepath.Dir(metaPath), 0755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(metaPath, nil, 0644); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.MkdirAll(service.GetMetadataDirectoryPath(tc.path), 0755); err != nil {
+				t.Fatal(err)
+			}
+			client := &recordingVFSClient{}
+			coordinator := NewCoordinator(Config{
+				ConfigGetter:    func() *config.Config { return &config.Config{MountType: config.MountTypeRClone} },
+				MetadataService: service,
+				RcloneClient:    client,
+			})
+			coordinator.NotifyVFS(context.Background(), tc.path, false)
+			if !equalStrings(client.dirs, tc.want) {
+				t.Fatalf("refreshed %q, want %q", client.dirs, tc.want)
+			}
+		})
+	}
+}
 
 func equalStrings(a, b []string) bool {
 	if len(a) != len(b) {
@@ -98,5 +155,60 @@ func TestRefreshDirsFor_NoWindowsSeparatorReachesRclone(t *testing.T) {
 				t.Errorf("refreshDirsFor(%q) produced an empty directory", in)
 			}
 		}
+	}
+}
+
+type countingVFSClient struct {
+	calls  int
+	onCall func(call int)
+}
+
+func (c *countingVFSClient) RefreshDir(context.Context, string, []string) error {
+	c.calls++
+	if c.onCall != nil {
+		c.onCall(c.calls)
+	}
+	return nil
+}
+
+func (*countingVFSClient) ForgetDir(context.Context, string, []string) error { return nil }
+
+func TestNotifyVFSReRefreshesUntilVisibleOnMount(t *testing.T) {
+	oldAttempts, oldDelay := mountVisibilityAttempts, mountVisibilityRetryDelay
+	mountVisibilityAttempts, mountVisibilityRetryDelay = 4, time.Millisecond
+	t.Cleanup(func() { mountVisibilityAttempts, mountVisibilityRetryDelay = oldAttempts, oldDelay })
+
+	const release = "/complete/tv/Show.S01E02"
+	for _, tc := range []struct {
+		name      string
+		mountType config.MountType
+		appearOn  int // refresh call after which the path appears; 0 = never
+		wantCalls int
+	}{
+		{name: "visible after first refresh", mountType: config.MountTypeRClone, appearOn: 1, wantCalls: 1},
+		{name: "visible after re-refresh", mountType: config.MountTypeRClone, appearOn: 3, wantCalls: 3},
+		{name: "never visible gives up", mountType: config.MountTypeRClone, appearOn: 0, wantCalls: 4},
+		{name: "external mount not checked", mountType: config.MountTypeRCloneExternal, appearOn: 0, wantCalls: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mountPath := t.TempDir()
+			client := &countingVFSClient{onCall: func(call int) {
+				if call == tc.appearOn {
+					if err := os.MkdirAll(filepath.Join(mountPath, filepath.FromSlash(release)), 0755); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}}
+			coordinator := NewCoordinator(Config{
+				ConfigGetter: func() *config.Config {
+					return &config.Config{MountType: tc.mountType, MountPath: mountPath}
+				},
+				RcloneClient: client,
+			})
+			coordinator.NotifyVFS(context.Background(), release, false)
+			if client.calls != tc.wantCalls {
+				t.Fatalf("RefreshDir calls = %d, want %d", client.calls, tc.wantCalls)
+			}
+		})
 	}
 }

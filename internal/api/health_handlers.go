@@ -106,6 +106,7 @@ func (s *Server) handleListHealth(c *fiber.Ctx) error {
 			response[i].CheckProgress = s.healthWorker.GetCheckProgress(item.FilePath)
 		}
 	}
+	s.annotateHealthPeerOrigin(c.Context(), items, response)
 
 	// Create metadata
 	meta := &APIMeta{
@@ -167,6 +168,7 @@ func (s *Server) handleGetHealth(c *fiber.Ctx) error {
 	if s.healthWorker != nil && item.Status == database.HealthStatusChecking {
 		response.CheckProgress = s.healthWorker.GetCheckProgress(item.FilePath)
 	}
+	s.annotateHealthPeerOrigin(c.Context(), []*database.FileHealth{item}, []*HealthItemResponse{response})
 	return RespondSuccess(c, response)
 }
 
@@ -242,6 +244,8 @@ func (s *Server) handleDeleteHealth(c *fiber.Ctx) error {
 			if delErr := s.metadataService.DeleteFileMetadata(c.Context(), item.FilePath); delErr != nil {
 				slog.ErrorContext(c.Context(), "Failed to delete metadata during health record deletion", "file_path", item.FilePath, "error", delErr)
 			} else {
+				slog.InfoContext(c.Context(), "Deleted metadata on health record deletion (API)",
+					"file_path", item.FilePath, "remote", c.IP())
 				metaDeleted = true
 				if s.healthWorker != nil {
 					s.healthWorker.NotifyRcloneVFSForget(item.FilePath)
@@ -327,6 +331,8 @@ func (s *Server) handleDeleteHealthBulk(c *fiber.Ctx) error {
 				if delErr := s.metadataService.DeleteFileMetadata(c.Context(), item.FilePath); delErr != nil {
 					slog.ErrorContext(c.Context(), "Failed to delete metadata during bulk deletion", "file_path", item.FilePath, "error", delErr)
 				} else {
+					slog.InfoContext(c.Context(), "Deleted metadata in bulk health deletion (API)",
+						"file_path", item.FilePath, "remote", c.IP())
 					metaDeletedCount++
 					deletedMetaDirs[path.Dir(filepath.ToSlash(item.FilePath))] = true
 				}
@@ -627,6 +633,7 @@ func (s *Server) handleListCorrupted(c *fiber.Ctx) error {
 			response[i].CheckProgress = s.healthWorker.GetCheckProgress(item.FilePath)
 		}
 	}
+	s.annotateHealthPeerOrigin(c.Context(), corruptedItems, response)
 
 	// Create metadata
 	meta := &APIMeta{

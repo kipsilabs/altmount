@@ -69,6 +69,14 @@ func (s *Server) handleSABnzbd(c *fiber.Ctx) error {
 		}
 	}
 
+	// SABnzbd answers mode=version and mode=auth without an API key, and some
+	// clients (for example HolyArrs) probe with it before they send the key.
+	// The version string is the same fixed value for everyone, so answering
+	// it leaks nothing and every other mode still needs authentication.
+	if qf(c, "mode") == "version" {
+		return s.handleSABnzbdVersion(c)
+	}
+
 	// Extract authentication parameters
 	apiKey := qf(c, "apikey")
 	maUsername := qf(c, "ma_username") // ARR URL
@@ -634,7 +642,7 @@ func (s *Server) handleSABnzbdQueue(c *fiber.Ctx) error {
 	}
 
 	// Get pending and processing items
-	items, err := s.queueRepo.ListActiveQueueItems(c.Context(), "", categoryFilter, limit, start, "updated_at", "desc")
+	items, err := s.queueRepo.ListActiveQueueItemsWithHeld(c.Context(), "", categoryFilter, limit, start, "updated_at", "desc")
 	if err != nil {
 		return s.writeSABnzbdErrorFiber(c, "Failed to get queue")
 	}
@@ -642,7 +650,7 @@ func (s *Server) handleSABnzbdQueue(c *fiber.Ctx) error {
 	// Get total count for pagination info
 
 	// Let's just use a simple approach for now:
-	totalCount, err := s.queueRepo.CountActiveQueueItems(c.Context(), "", categoryFilter)
+	totalCount, err := s.queueRepo.CountActiveQueueItemsWithHeld(c.Context(), "", categoryFilter)
 	if err != nil {
 		totalCount = len(items) // Fallback
 	}
@@ -657,7 +665,12 @@ func (s *Server) handleSABnzbdQueue(c *fiber.Ctx) error {
 			continue
 		}
 
-		slot := ToSABnzbdQueueSlot(item, start+i, s.progressBroadcaster)
+		var slot SABnzbdQueueSlot
+		if item.PeerHold {
+			slot = toSABnzbdHeldPeerSlot(item, start+i, s.progressBroadcaster)
+		} else {
+			slot = ToSABnzbdQueueSlot(item, start+i, s.progressBroadcaster)
+		}
 		slots = append(slots, slot)
 
 		if mb, err := strconv.ParseFloat(slot.Mb, 64); err == nil {
@@ -953,7 +966,7 @@ func (s *Server) respondSABnzbdHistoryByIDs(
 		// 1. Numeric id → queue first, then history.nzb_id.
 		if numericID, err := strconv.ParseInt(id, 10, 64); err == nil {
 			if item, err := s.queueRepo.GetQueueItem(ctx, numericID); err == nil && item != nil {
-				if !item.SkipArrNotification && categoryMatches(item.Category) && !seen[item.ID] {
+				if !item.SkipArrNotification && !item.PeerHold && categoryMatches(item.Category) && !seen[item.ID] {
 					finalItems = append(finalItems, item)
 					if item.Status == database.QueueStatusCompleted {
 						liveCompleted[item] = true
@@ -973,7 +986,7 @@ func (s *Server) respondSABnzbdHistoryByIDs(
 
 		// 2. String id → queue.download_id, then history.download_id.
 		if item, err := s.queueRepo.GetQueueItemByDownloadID(ctx, id); err == nil && item != nil {
-			if !item.SkipArrNotification && categoryMatches(item.Category) && !seen[item.ID] {
+			if !item.SkipArrNotification && !item.PeerHold && categoryMatches(item.Category) && !seen[item.ID] {
 				finalItems = append(finalItems, item)
 				if item.Status == database.QueueStatusCompleted {
 					liveCompleted[item] = true
@@ -1580,9 +1593,11 @@ func (s *Server) calculateHistoryStoragePath(item *database.ImportQueueItem, bas
 		return fullStoragePath, exists
 	}
 
-	// Release directories can end in known extensions such as .h264 or .nzb.
-	// Only infer a file from its extension when it is not an existing directory.
-	if (err != nil || !fileInfo.IsDir()) && utils.HasPopularExtension(fullStoragePath) {
+	// A release folder can end in .h264/.nzb/.rNN, so strip the last component
+	// only when the path is an existing regular file. For a missing path,
+	// reporting the parent gives the arr the whole category to scan; reporting
+	// the missing path itself makes it fail with "path does not exist".
+	if utils.HasPopularExtension(fullStoragePath) && err == nil && fileInfo.Mode().IsRegular() {
 		return filepath.Dir(fullStoragePath), exists
 	}
 

@@ -77,6 +77,7 @@ type Config struct {
 	// use the default.
 	UserAgent       string           `yaml:"user_agent" mapstructure:"user_agent" json:"user_agent"`
 	Par2Repair      Par2RepairConfig `yaml:"par2_repair" mapstructure:"par2_repair" json:"par2_repair"`
+	Peernet         PeernetConfig    `yaml:"peernet" mapstructure:"peernet" json:"peernet"`
 	MountPath       string           `yaml:"mount_path" mapstructure:"mount_path" json:"mount_path"`
 	MountType       MountType        `yaml:"mount_type" mapstructure:"mount_type" json:"mount_type"`
 	ProfilerEnabled bool             `yaml:"profiler_enabled" mapstructure:"profiler_enabled" json:"profiler_enabled" default:"false"`
@@ -451,6 +452,11 @@ type StremioConfig struct {
 	// the same NZB is re-processed on the next request.
 	// Set to 0 to disable expiry (cache forever). Defaults to 24 hours.
 	NzbTTLHours int `yaml:"nzb_ttl_hours" mapstructure:"nzb_ttl_hours" json:"nzb_ttl_hours"`
+	// NzbGrabCacheHours makes POST /api/nzb/streams reuse the import of an nzb_url
+	// requested again within this many hours, instead of fetching the NZB from the
+	// indexer once more. A completed import is reused only within NzbTTLHours.
+	// 0 disables it. Defaults to 24 hours.
+	NzbGrabCacheHours int `yaml:"nzb_grab_cache_hours" mapstructure:"nzb_grab_cache_hours" json:"nzb_grab_cache_hours"`
 	// FailedReleaseTTLHours controls how long a release that failed to import stays
 	// excluded from the Stremio stream list. Mirrors NzbTTLHours semantics: it filters
 	// failure records by age rather than deleting them, so it is bounded above by
@@ -727,6 +733,12 @@ type ImportConfig struct {
 	// import if no recognized media container signature is found.
 	VerifyContent               *bool `yaml:"verify_content" mapstructure:"verify_content" json:"verify_content,omitempty"`
 	VerifyContentTimeoutSeconds *int  `yaml:"verify_content_timeout_seconds" mapstructure:"verify_content_timeout_seconds" json:"verify_content_timeout_seconds,omitempty"`
+	// SegmentCheckTimeoutSeconds bounds the import availability check that
+	// STATs SegmentSamplePercentage of a release's articles. A check that runs
+	// out of time with nothing missing among at least 64 answers passes on
+	// what it covered, which is a random sample. nil or 0 uses the default
+	// (45s); otherwise 5-300.
+	SegmentCheckTimeoutSeconds *int `yaml:"segment_check_timeout_seconds" mapstructure:"segment_check_timeout_seconds" json:"segment_check_timeout_seconds,omitempty"`
 }
 
 // LogConfig represents logging configuration with rotation support
@@ -1203,6 +1215,18 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("webdav port must be between 1 and 65535")
 	}
 
+	if c.Peernet.isUnset() {
+		// Section absent (hand-built config): fall back to the opt-in defaults.
+		c.Peernet = defaultPeernetConfig()
+	}
+	if c.Peernet.Enabled == nil {
+		disabled := false
+		c.Peernet.Enabled = &disabled
+	}
+	if err := c.Peernet.Validate(); err != nil {
+		return err
+	}
+
 	if c.Streaming.MaxPrefetch <= 0 {
 		c.Streaming.MaxPrefetch = 60 // Default to 60 segments prefetched ahead if not set
 	}
@@ -1248,6 +1272,9 @@ func (c *Config) Validate() error {
 
 	if c.Import.SegmentSamplePercentage < 1 || c.Import.SegmentSamplePercentage > 100 {
 		return fmt.Errorf("import segment_sample_percentage must be between 1 and 100")
+	}
+	if v := c.Import.SegmentCheckTimeoutSeconds; v != nil && *v != 0 && (*v < 5 || *v > 300) {
+		return fmt.Errorf("import segment_check_timeout_seconds must be between 5 and 300, or 0 for the default")
 	}
 
 	if c.Import.ReadTimeoutSeconds <= 0 {
@@ -2202,6 +2229,7 @@ func DefaultConfig(configDir ...string) *Config {
 		Stremio: StremioConfig{
 			Enabled:               &stremioEnabled,
 			NzbTTLHours:           24,
+			NzbGrabCacheHours:     24,
 			FailedReleaseTTLHours: 24,
 			MaxFallbackReleases:   2,
 			FastFailHeaderOnly:    &stremioFastFailHeaderOnly,
@@ -2338,6 +2366,7 @@ func DefaultConfig(configDir ...string) *Config {
 				FileDeleteConfirmSeconds: 15,
 			},
 		},
+		Peernet: defaultPeernetConfig(),
 		Par2Repair: Par2RepairConfig{
 			Enabled:           &par2RepairEnabled,
 			MaxRepairRatio:    0.02, // matches the holes padding byte-ratio cap

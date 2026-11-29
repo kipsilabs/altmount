@@ -236,9 +236,14 @@ func (s *Server) handleStremioAddonStream(c *fiber.Ctx) error {
 			}
 		}
 		if len(libraryStreams) > 0 {
-			return c.JSON(fiber.Map{"streams": libraryStreams})
+			return c.JSON(fiber.Map{"streams": s.labelNetworkHealthy(ctx, libraryStreams)})
 		}
 	}
+	libraryStreams = s.labelNetworkHealthy(ctx, libraryStreams)
+	// Releases other nodes announced for this content with a bundle this node
+	// can fetch (nil with the peer network off: nothing is added or asked).
+	// They are looked up while the indexer search runs, never before it.
+	waitPeerStreams := s.startPeerCandidates(ctx, cfg, streamType, imdbID, baseURL, key, season, episode)
 
 	// Map Stremio type to Prowlarr search type
 	prowlarrType := "search"
@@ -253,7 +258,8 @@ func (s *Server) handleStremioAddonStream(c *fiber.Ctx) error {
 		"type", streamType, "id", rawID, "imdb_id", imdbID, "library_matches", len(libraryStreams))
 
 	results, cachedItems, err := s.searchStremioReleases(ctx, cfg, streamType, prowlarrType, imdbID, season, episode)
-	if err != nil && len(libraryStreams) == 0 {
+	peerStreams := waitPeerStreams()
+	if err != nil && len(libraryStreams) == 0 && len(peerStreams) == 0 {
 		return emptyStreamsResponse(c)
 	}
 
@@ -261,16 +267,7 @@ func (s *Server) handleStremioAddonStream(c *fiber.Ctx) error {
 		baseURL, key, streamType, season, episode, imdbID,
 		resolveStreamDisplay(cfg.Stremio), s.storeStremioReleaseRef)
 
-	streams := make([]fiber.Map, 0, len(libraryStreams)+len(entries))
-	streams = append(streams, libraryStreams...)
-
-	for _, e := range entries {
-		streams = append(streams, fiber.Map{
-			"name":  e.Name,
-			"title": e.Title,
-			"url":   e.URL,
-		})
-	}
+	streams := assembleStremioStreams(libraryStreams, peerStreams, entries)
 
 	if len(streams) == 0 {
 		return emptyStreamsResponse(c)
@@ -1030,10 +1027,20 @@ func (s *Server) loadStremioQueueState(ctx context.Context, reuseLibrary bool, t
 // result, together with whether the underlying release is already cached/imported
 // in AltMount.
 type stremioStreamEntry struct {
-	Name   string
-	Title  string
-	URL    string
-	Cached bool
+	Name          string
+	Title         string
+	URL           string
+	Cached        bool
+	BehaviorHints stremioStreamBehaviorHints `json:"behaviorHints"`
+}
+
+// Explicit hints let addon aggregators identify the service and parse the full
+// release title without depending on AltMount's human-readable display badges.
+type stremioStreamBehaviorHints struct {
+	Service  string `json:"service"`
+	Cached   bool   `json:"cached"`
+	Filename string `json:"filename"`
+	Indexer  string `json:"indexer,omitempty"`
 }
 
 // buildStremioStreamEntries converts filtered Prowlarr results into ordered
@@ -1112,6 +1119,12 @@ func buildStremioStreamEntries(
 			Title:  description,
 			URL:    playURL,
 			Cached: cachedHit,
+			BehaviorHints: stremioStreamBehaviorHints{
+				Service:  "altmount",
+				Cached:   cachedHit,
+				Filename: r.Title,
+				Indexer:  r.Indexer,
+			},
 		})
 	}
 

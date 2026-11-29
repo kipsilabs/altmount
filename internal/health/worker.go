@@ -87,6 +87,12 @@ type HealthWorker struct {
 	configGetter        config.ConfigGetter
 	progressBroadcaster *progress.ProgressBroadcaster // optional, may be nil
 	par2Repair          Par2RepairEnqueuer            // optional, may be nil
+	// healthyObserver is notified of fresh healthy results (see observer.go).
+	// Nil by default: no behaviour change and no overhead.
+	healthyObserver atomic.Pointer[observerHolder]
+	// peerBundleGate holds back peer-bundle imports until their full check
+	// passed (see peer_bundle.go). Nil: feature off, nothing extra runs.
+	peerBundleGate atomic.Pointer[peerBundleGateHolder]
 
 	// Worker state
 	status   WorkerStatus
@@ -500,6 +506,30 @@ func (hw *HealthWorker) prepareUpdateForResult(ctx context.Context, fh *database
 		return update, sideEffect
 	}
 
+	// A deferred check ran nothing: the file keeps its status, counters and
+	// last-check time, its next check just moves out (never past what a real
+	// check would have scheduled), and the deferral is recorded so it cannot
+	// repeat before a real check runs.
+	if event.Type == EventTypeCheckDeferred {
+		status := event.Status
+		if status == "" {
+			status = fh.Status
+		}
+		if status == database.HealthStatusChecking || status == "" {
+			status = database.HealthStatusHealthy
+		}
+		update.Type = database.UpdateTypeDeferred
+		update.Status = status
+		update.ScheduledCheckAt = event.DeferUntil
+		update.ErrorDetails = database.WithPeerDeferral(fh.ErrorDetails, time.Now())
+		sideEffect = func() error {
+			slog.InfoContext(ctx, "Health check deferred once on peer evidence",
+				"file_path", fh.FilePath, "next_check", event.DeferUntil)
+			return nil
+		}
+		return update, sideEffect
+	}
+
 	if event.Type == EventTypeFileHealthy {
 		// File is now healthy
 		releaseDate := fh.ReleaseDate
@@ -514,9 +544,16 @@ func (hw *HealthWorker) prepareUpdateForResult(ctx context.Context, fh *database
 		// Normally nil, which clears the column as before. A content-verification
 		// outcome is the one thing a healthy record still carries.
 		update.ErrorDetails = event.Details
+		if event.ReducedByPeerAdvice {
+			// Remember that this check was a reduced one, so the next is a
+			// normal check. Any normal check rewrites the details and ends it.
+			update.ErrorDetails = database.WithPeerReduction(event.Details, time.Now())
+		}
 
 		sideEffect = func() error {
 			slog.InfoContext(ctx, "File is healthy", "file_path", fh.FilePath)
+			// The healthy observer is told after the write lands, not here
+			// (see notifyHealthyApplied).
 
 			return hw.metadataService.UpdateFileStatus(fh.FilePath, metapb.FileStatus_FILE_STATUS_HEALTHY)
 		}
@@ -543,7 +580,9 @@ func (hw *HealthWorker) prepareUpdateForResult(ctx context.Context, fh *database
 			text := event.Error.Error()
 			update.ErrorMessage = &text
 		}
-		update.ErrorDetails = event.Details
+		// No verdict, so a standing peer deferral stays standing.
+		update.ErrorDetails = database.CarryPeerReduction(
+			database.CarryPeerDeferral(event.Details, fh.ErrorDetails), fh.ErrorDetails)
 
 		sideEffect = func() error {
 			slog.WarnContext(ctx, "Health check inconclusive, rescheduling without counting a retry",
@@ -564,6 +603,20 @@ func (hw *HealthWorker) prepareUpdateForResult(ctx context.Context, fh *database
 	}
 	update.ErrorMessage = errorMsg
 	update.ErrorDetails = event.Details
+
+	// A pending peer import never ends degraded: a release a peer vouched for
+	// that plays with missing segments is a failed one (the fast path then
+	// imports the NZB normally). It is written as corrupted so no degraded
+	// PAR2 repair is queued, and the gate is told (notifyPeerBundleResults).
+	if event.Classification != nil && event.Classification.Verdict == holes.VerdictDegraded &&
+		fh.Status != database.HealthStatusRepairTriggered && hw.peerImportFailsFor(ctx, fh.FilePath) {
+		update.Type = database.UpdateTypeCorrupted
+		update.Status = database.HealthStatusCorrupted
+		return update, func() error {
+			slog.WarnContext(ctx, "Peer import is degraded; it is failed and removed", "file_path", fh.FilePath)
+			return nil
+		}
+	}
 
 	// Degraded verdict: the confirmed holes are within the padding caps, so
 	// the file still plays (streaming zero-fills the gaps). Record it as
@@ -602,6 +655,23 @@ func (hw *HealthWorker) prepareUpdateForResult(ctx context.Context, fh *database
 	// When delete-on-corruption is enabled, confirmed corruption is handled by removing
 	// the file entirely instead of ever entering the repair flow below (this covers both
 	// freshly-exhausted checks and files already sitting in repair_triggered).
+	// A pending peer import that came back corrupted for good (retries used up,
+	// or delete-on-corruption) is not repaired through an ARR: the corrupted
+	// verdict is written and the peer-bundle gate is told once the write landed
+	// (notifyPeerBundleResults), which fails the whole import: the queue item
+	// turns into a failed one (an ARR that grabbed it sees that in its history
+	// and searches again) and its files, this one included, are removed. The
+	// same item is therefore never acted on twice.
+	if (hw.configGetter().GetHealthDeleteOnCorruption() || fh.RetryCount >= hw.configGetter().GetMaxRetries()-1) &&
+		hw.peerImportFailsFor(ctx, fh.FilePath) {
+		update.Type = database.UpdateTypeCorrupted
+		update.Status = database.HealthStatusCorrupted
+		return update, func() error {
+			slog.WarnContext(ctx, "Peer import failed its full check; no ARR repair is triggered", "file_path", fh.FilePath)
+			return nil
+		}
+	}
+
 	if hw.configGetter().GetHealthDeleteOnCorruption() {
 		return hw.deleteCorruptedFile(ctx, fh)
 	}
@@ -924,6 +994,11 @@ func (hw *HealthWorker) performDirectCheck(ctx context.Context, filePath string,
 	}
 
 	opts := CheckOptions{CurrentStatus: currentStatus, VerifyContentOverride: verifyContentOverride, OnProgress: hw.progressReporter(map[string]*activeCheck{filePath: entry})}
+	// A peer-bundle import owes a full check, whoever asked for this one.
+	peerPending := hw.pendingPeerBundles(ctx, []string{filePath})
+	if len(peerPending) > 0 {
+		opts.FullCheckFiles = peerPending
+	}
 	// Delegate to HealthChecker
 	event := hw.healthChecker.CheckFile(checkCtx, filePath, opts)
 
@@ -959,9 +1034,14 @@ func (hw *HealthWorker) performDirectCheck(ctx context.Context, filePath string,
 	}
 
 	if !updatePtr.Skip {
-		if err := hw.healthRepo.UpdateHealthStatusBulk(ctx, []database.HealthStatusUpdate{*updatePtr}); err != nil {
+		applied, err := hw.healthRepo.UpdateHealthStatusBulkApplied(ctx, []database.HealthStatusUpdate{*updatePtr})
+		if err != nil {
 			return fmt.Errorf("failed to update health status: %w", err)
 		}
+		// The gate first: the publisher acts on the healthy notice and must
+		// find a passed full check already recorded.
+		hw.notifyPeerBundleResults(ctx, peerPending, []database.HealthStatusUpdate{*updatePtr}, applied, map[string]HealthEvent{filePath: event})
+		hw.notifyHealthyApplied([]database.HealthStatusUpdate{*updatePtr}, applied, map[string]HealthEvent{filePath: event})
 		hw.enqueueDegradedRepair(ctx, *updatePtr)
 		hw.broadcastHealthChanged()
 	}
@@ -1069,6 +1149,10 @@ func (hw *HealthWorker) runHealthCheckCycle(ctx context.Context) error {
 	// Process files in parallel with bounded concurrency
 	p := pool.New().WithMaxGoroutines(maxJobs)
 	var results []database.HealthStatusUpdate
+	// healthyEvents holds, only while an observer is installed, the healthy
+	// results to announce once their writes have landed.
+	healthyEvents := map[string]HealthEvent{}
+	peerEvents := map[string]HealthEvent{}
 	var resultsMu sync.Mutex
 
 	// The regular-check writes are based on the record being 'checking' (set just above);
@@ -1095,7 +1179,16 @@ func (hw *HealthWorker) runHealthCheckCycle(ctx context.Context) error {
 		paths[i] = fh.FilePath
 		statuses[i] = fh.Status
 	}
-	events := hw.healthChecker.CheckFilesBatch(ctx, paths, statuses, CheckOptions{OnProgress: reportProgress})
+	checkOpts := CheckOptions{OnProgress: reportProgress}
+	// Peer-bundle imports owe a full check (nil with no gate: no lookup).
+	peerPending := hw.pendingPeerBundles(ctx, paths)
+	if len(peerPending) > 0 {
+		checkOpts.FullCheckFiles = peerPending
+	}
+	if hw.healthChecker.peerAdviserOn() {
+		checkOpts.PeerFiles = peerFilesFor(unhealthyFiles)
+	}
+	events := hw.healthChecker.CheckFilesBatch(ctx, paths, statuses, checkOpts)
 
 	// Phase B: per-file result handling (repair side effects, ARR API calls,
 	// VFS notifications), bounded by maxJobs.
@@ -1121,13 +1214,22 @@ func (hw *HealthWorker) runHealthCheckCycle(ctx context.Context) error {
 
 			resultsMu.Lock()
 			results = append(results, *updatePtr)
+			if hw.healthyObserver.Load() != nil && event.Type == EventTypeFileHealthy {
+				healthyEvents[fh.FilePath] = event
+			}
+			if _, ok := peerPending[fh.FilePath]; ok {
+				peerEvents[fh.FilePath] = event
+			}
 			resultsMu.Unlock()
 
 			// Notify VFS
 			hw.healthChecker.notifyRcloneVFS(fh.FilePath, event)
 
-			// Update cycle progress stats
+			// Update cycle progress stats (a deferred check was not a check)
 			hw.updateStats(func(s *WorkerStats) {
+				if event.Type == EventTypeCheckDeferred {
+					return
+				}
 				s.CurrentRunFilesChecked++
 				s.TotalFilesChecked++
 				switch event.Type {
@@ -1214,12 +1316,15 @@ func (hw *HealthWorker) runHealthCheckCycle(ctx context.Context) error {
 
 	// Perform bulk database update
 	if len(results) > 0 {
-		if err := hw.healthRepo.UpdateHealthStatusBulk(ctx, results); err != nil {
+		if applied, err := hw.healthRepo.UpdateHealthStatusBulkApplied(ctx, results); err != nil {
 			slog.ErrorContext(ctx, "Failed to perform bulk health status update", "error", err)
 		} else {
 			for _, result := range results {
 				hw.enqueueDegradedRepair(ctx, result)
 			}
+			// The gate first (see the direct check path).
+			hw.notifyPeerBundleResults(ctx, peerPending, results, applied, peerEvents)
+			hw.notifyHealthyApplied(results, applied, healthyEvents)
 		}
 		hw.broadcastHealthChanged()
 	}
@@ -1349,6 +1454,7 @@ func (hw *HealthWorker) cleanupZombieRecord(ctx context.Context, item *database.
 	if delMetaErr := hw.metadataService.DeleteFileMetadata(ctx, relativePath); delMetaErr != nil {
 		slog.ErrorContext(ctx, "Failed to delete metadata during cleanup", "file_path", item.FilePath, "error", delMetaErr)
 	} else {
+		slog.InfoContext(ctx, "Deleted metadata of a file no arr tracks (zombie cleanup)", "file_path", item.FilePath)
 		hw.NotifyRcloneVFSForget(item.FilePath)
 	}
 }
