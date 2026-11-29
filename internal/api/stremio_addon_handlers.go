@@ -1653,15 +1653,17 @@ func (s *Server) handleStremioAddonPlay(c *fiber.Ctx) error {
 		return true, c.Redirect(streams[0].URL, fiber.StatusFound)
 	}
 
-	// Reuse cached bytes only for the release a request names. A live token or
-	// a recovered link carrying its NZB URL names an exact release through its
-	// release key. A recovered link's own stable token names the release across
-	// a restart even when its URL key no longer matches. A link recovered from
+	// Reuse cached bytes only for the release a request names. A live token or a
+	// recovered link carrying its NZB URL names an exact release: only a
+	// completed row that records that release's key or stable token may be
+	// served, because a row that merely shares the title could hold different
+	// bytes. A recovered link's own stable token names the release across a
+	// restart even when its URL key no longer matches. A link recovered from
 	// the release name alone names the release by name, so a completed row is
 	// served only when that name and its verified identity resolve to one
 	// release; an ambiguous name still searches instead of guessing between
 	// same-titled rows.
-	if recoveredToken != "" || (normTarget != "" && (explicitRelease || recoveredByName)) {
+	if explicitRelease || recoveredToken != "" || (normTarget != "" && recoveredByName) {
 		if cachedItems, err := s.queueRepo.GetCachedStremioQueueItems(ctx, cfg.Stremio.EffectiveIncludeLibraryStreams(), cfg.Stremio.NzbTTLHours); err == nil {
 			if recoveredToken != "" {
 				// The saved link still names its release. Check the token
@@ -1680,7 +1682,11 @@ func (s *Server) handleStremioAddonPlay(c *fiber.Ctx) error {
 					return err
 				}
 			} else if explicitRelease {
-				keyMatched := false
+				// The link carries release identity, so only identity evidence
+				// may serve a row. The URL's release key is exact; the release's
+				// stable token covers a URL that changed while the release did
+				// not, or a row written before release keys existed. Sharing the
+				// title proves nothing here and must fetch instead.
 				for _, prev := range cachedItems {
 					if prev == nil || !reusableCompletedImport(prev, ttlHours) {
 						continue
@@ -1691,24 +1697,13 @@ func (s *Server) handleStremioAddonPlay(c *fiber.Ctx) error {
 					if !keyed || storedKey != releaseKey {
 						continue
 					}
-					keyMatched = true
 					if served, err := tryServe(prev, "release_key"); served {
 						return err
 					}
 				}
-				if !keyMatched {
-					// The URL changed while the release did not. Try the stable
-					// token first, then the strict name-and-identity rule, so an
-					// already-completed release is not fetched again.
-					prev := stremioSelectTokenRelease(cachedItems, stableReleaseToken, ttlHours)
-					if served, err := tryServe(prev, "release_token"); served {
-						return err
-					}
-					prev = stremioSelectRecoveredRelease(cachedItems, normTarget,
-						requestIndexer, cand.Size, ttlHours)
-					if served, err := tryServe(prev, "release_name"); served {
-						return err
-					}
+				prev := stremioSelectTokenRelease(cachedItems, stableReleaseToken, ttlHours)
+				if served, err := tryServe(prev, "release_token"); served {
+					return err
 				}
 			}
 		}
@@ -1824,6 +1819,11 @@ const (
 	stremioPlayBudget = 300 * time.Second
 	// stremioMinAttemptBudget is the minimum time left worth starting another attempt.
 	stremioMinAttemptBudget = 20 * time.Second
+	// stremioMaxCandidateScans bounds how many fallback candidates one burst
+	// inspects. A known-failed or already-tried release advances to the next
+	// candidate without fetching, so traversal is counted separately from the
+	// fetch budget and cannot be starved by a run of skipped releases.
+	stremioMaxCandidateScans = 64
 )
 
 // stremioPlayAttempts records the release tokens one /play request has already
@@ -1953,9 +1953,12 @@ func (s *Server) playStremioWithFallback(
 	// release token at most once, while a later request starts a new burst.
 	attempted := make(stremioPlayAttempts)
 
-	for attempt := 1; attempt <= maxAttempts; attempt++ {
+	// The loop bound is candidate traversal, not fetches: skipping a release
+	// that already failed or was already tried costs no enqueue, so it must not
+	// spend the fetch budget. attempts counts the releases actually enqueued.
+	for scanned := 1; scanned <= stremioMaxCandidateScans; scanned++ {
 		remaining := time.Until(deadline)
-		if attempt > 1 && remaining < stremioMinAttemptBudget {
+		if scanned > 1 && remaining < stremioMinAttemptBudget {
 			break
 		}
 
@@ -1997,6 +2000,11 @@ func (s *Server) playStremioWithFallback(
 				break
 			}
 			continue
+		}
+		if attempts >= maxAttempts {
+			// The fetch budget is spent: no candidate further down the list may
+			// be enqueued either, so stop scanning instead of fetching anyway.
+			break
 		}
 		attempts++
 

@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -220,6 +219,63 @@ func TestStremioPlayExpiredTokenWithURLKeepsReleaseIdentity(t *testing.T) {
 	require.NotEqual(t, http.StatusFound, resp.StatusCode,
 		"an unknown release must not redirect to a same-titled cached file")
 	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+}
+
+// A link that carries its NZB URL names one exact release. Two same-titled
+// completed rows hold other releases -- even when their own content identities
+// agree -- so the link must fetch its release instead of being served either
+// row's bytes.
+func TestStremioPlayExplicitLinkServesOnlyItsOwnRelease(t *testing.T) {
+	s := newExpiredPlayServer(t)
+	title := sanitizeFilename(expiredPlayTitle)
+
+	rowFor := func(suffix, guid string) expiredPlayRow {
+		cand := stremioPlayCandidate{
+			Title:       expiredPlayTitle,
+			SafeTitle:   title,
+			DownloadURL: "https://indexer.example/other-" + suffix + ".nzb",
+			Indexer:     "Indexer",
+			Source:      "prowlarr",
+			GUID:        guid,
+		}
+		metadataJSON, err := encodeStremioQueueMetadata(stremioQueueMetadata{
+			ContentKey:   "movie:tt123:0:0",
+			ReleaseKey:   stremioReleaseKey(cand),
+			ReleaseToken: stremioReleaseToken(cand),
+			IMDbID:       "tt123",
+			Type:         "movie",
+		})
+		require.NoError(t, err)
+		identity := "shared-identity"
+		return expiredPlayRow{
+			nzbPath:         "/config/.nzbs/Movies/" + title + "-" + suffix + ".nzb",
+			storagePath:     "/storage/" + suffix + "/" + title + ".mkv",
+			metadata:        metadataJSON,
+			contentIdentity: &identity,
+			completedAt:     time.Now(),
+		}
+	}
+	first, second := rowFor("one", "guid-one"), rowFor("two", "guid-two")
+	require.NotEqual(t, *first.metadata, *second.metadata,
+		"the two completed rows must name distinct releases")
+	s.insertCompleted(t, first)
+	s.insertCompleted(t, second)
+
+	third := stremioPlayCandidate{
+		Title:       expiredPlayTitle,
+		SafeTitle:   title,
+		DownloadURL: "https://indexer.example/third.nzb",
+		Indexer:     "Indexer",
+		Source:      "prowlarr",
+		GUID:        "guid-three",
+	}
+	resp := s.play(t, "release=expired0123456789&title="+url.QueryEscape(title)+
+		"&type=movie&id=tt123&indexer=Indexer&source=prowlarr&url="+url.QueryEscape(third.DownloadURL))
+	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode,
+		"a third release must be fetched, not served from a same-titled row")
+	require.Empty(t, resp.Header.Get("Location"))
+	require.True(t, s.server.stremioFailures.Has(third.SafeTitle, time.Hour),
+		"the explicit link must reach the fetch path")
 }
 
 // Upstream's TestStremioPlayExpiredTokenWithoutURLDoesNotServeTitleMatch
@@ -459,8 +515,9 @@ func TestNormalizeReleaseNameForMatchingSuffix(t *testing.T) {
 
 // A live play token names the release even when the URL-derived release key
 // stored on its queue rows no longer matches. Before fetching the NZB again,
-// /play must try the release's stable token and then the strict name-and-
-// identity rule. Ambiguity still fetches rather than guessing.
+// /play must serve a row that records the release's key or its stable token.
+// A row that only shares the title cannot identify the release, so it fetches
+// instead of standing in for the release the link names.
 func TestStremioPlayLiveTokenFallsBackBeforeFetch(t *testing.T) {
 	const requestIndexer = "Indexer"
 
@@ -479,67 +536,37 @@ func TestStremioPlayLiveTokenFallsBackBeforeFetch(t *testing.T) {
 	stableToken := stremioReleaseToken(cand)
 	other := cand
 	other.DownloadURL = "https://indexer.example/api?t=get&id=release-old"
-	storedKey := stremioReleaseKey(other)
+	staleKey := stremioReleaseKey(other)
 
 	storagePath := func(suffix string) string {
 		return "/storage/" + suffix + "/" + title + ".mkv"
 	}
-	row := func(suffix, releaseToken, identity string) expiredPlayRow {
+	// Every row keeps the stale release key, so only its stable token or a
+	// refreshed key can identify it as the release the link names.
+	row := func(suffix, releaseKey, releaseToken string) expiredPlayRow {
 		metadataJSON, err := encodeStremioQueueMetadata(stremioQueueMetadata{
 			ContentKey:   "movie:tt123:0:0",
-			ReleaseKey:   storedKey,
+			ReleaseKey:   releaseKey,
 			ReleaseToken: releaseToken,
 			IMDbID:       "tt123",
 			Type:         "movie",
 		})
 		require.NoError(t, err)
-		result := expiredPlayRow{
+		return expiredPlayRow{
 			nzbPath:     fmt.Sprintf("/config/.nzbs/Movies/%s-%s.nzb", title, suffix),
 			storagePath: storagePath(suffix),
 			metadata:    metadataJSON,
 			indexer:     strPtr(requestIndexer),
 			completedAt: now,
 		}
-		if identity != "" {
-			result.contentIdentity = strPtr(identity)
-		}
+	}
+	// sameName is a same-titled row verified only by content identity, which an
+	// explicit link must never accept as evidence.
+	sameName := func(suffix string) expiredPlayRow {
+		result := row(suffix, staleKey, "")
+		result.contentIdentity = strPtr("identity-1")
 		return result
 	}
-	// withIndexerSize records the size the indexer advertised at admission, the
-	// only row-side value that is the same quantity as the listing's size.
-	withIndexerSize := func(result expiredPlayRow, size int64) expiredPlayRow {
-		var metadata stremioQueueMetadata
-		require.NoError(t, json.Unmarshal([]byte(*result.metadata), &metadata))
-		metadata.IndexerSize = size
-		encoded, err := encodeStremioQueueMetadata(metadata)
-		require.NoError(t, err)
-		result.metadata = encoded
-		return result
-	}
-	payloadSize := int64(8_521_189_764)
-
-	legacyPayload := row("legacy-payload-size", "", "identity-1")
-	legacyPayload.nzbPath = "/config/.nzbs/Movies/" + title + "-71ceade2e434b5dd.nzb"
-	legacyPayload.storagePath = "/complete/" + title + "-71ceade2e434b5dd/" + title + "-71ceade2e434b5dd.mkv"
-	legacyPayload.fileSize = &payloadSize
-
-	// A STRM row's file_size is the media file's declared length, so unlike an
-	// NZB payload it is the same quantity as the listing's size.
-	mediaSize := int64(8_000_000_000)
-	strmMismatch := expiredPlayRow{
-		nzbPath:     "/library/" + title + ".strm",
-		storagePath: storagePath("strm-size-mismatch"),
-		completedAt: now,
-		fileSize:    &mediaSize,
-	}
-
-	comparableMismatch := withIndexerSize(
-		row("comparable-size-mismatch", "", "identity-1"), payloadSize)
-	comparableMatch := withIndexerSize(
-		row("comparable-size-match", "", "identity-1"), cand.Size)
-	comparableNewerMismatch := withIndexerSize(
-		row("comparable-size-newer-mismatch", "", "identity-1"), payloadSize)
-	comparableNewerMismatch.completedAt = now.Add(time.Hour)
 
 	tests := []struct {
 		name       string
@@ -548,47 +575,23 @@ func TestStremioPlayLiveTokenFallsBackBeforeFetch(t *testing.T) {
 	}{
 		{
 			name:       "stable token hit serves without fetching",
-			rows:       []expiredPlayRow{row("token", stableToken, "")},
+			rows:       []expiredPlayRow{row("token", staleKey, stableToken)},
 			wantServed: storagePath("token"),
 		},
 		{
-			name:       "name and shared identity hit serves without fetching",
-			rows:       []expiredPlayRow{row("named", "", "identity-1")},
-			wantServed: storagePath("named"),
+			name:       "release key hit serves without fetching",
+			rows:       []expiredPlayRow{row("key", stremioReleaseKey(cand), "")},
+			wantServed: storagePath("key"),
 		},
 		{
-			// A legacy row stores the NZB payload size, not the indexer's
-			// release size. The two are different quantities, so the mismatch
-			// must not reject a row the name and identity resolve to.
-			name:       "legacy payload size differing from the listing is served",
-			rows:       []expiredPlayRow{legacyPayload},
-			wantServed: legacyPayload.storagePath,
+			name: "a same-titled row without key or token fetches",
+			rows: []expiredPlayRow{sameName("named")},
 		},
 		{
-			// An indexer size recorded at admission is the same quantity as
-			// the listing's size: a disagreement means the row is a different
-			// release and must fetch again.
-			name: "a comparable indexer size that disagrees fetches",
-			rows: []expiredPlayRow{comparableMismatch},
-		},
-		{
-			name: "a comparable STRM size that disagrees fetches",
-			rows: []expiredPlayRow{strmMismatch},
-		},
-		{
-			name: "a matching indexer size breaks the identity tie",
-			rows: []expiredPlayRow{
-				comparableNewerMismatch,
-				comparableMatch,
-			},
-			wantServed: storagePath("comparable-size-match"),
-		},
-		{
-			name: "ambiguous identities fetch again",
-			rows: []expiredPlayRow{
-				row("first", "", "identity-1"),
-				row("second", "", "identity-2"),
-			},
+			// Two rows that agree on identity still hold other releases: the
+			// link names a third one, so neither may be served.
+			name: "same-titled rows with one identity still fetch",
+			rows: []expiredPlayRow{sameName("first"), sameName("second")},
 		},
 		{
 			name: "a genuinely new release fetches",
@@ -626,6 +629,77 @@ func TestStremioPlayLiveTokenFallsBackBeforeFetch(t *testing.T) {
 			require.Equal(t, tt.wantServed, location.Query().Get("path"),
 				"the completed release is served from storage, not fetched again")
 			assert.Zero(t, s.searches.Load(), "a resolved completed release must not fetch")
+		})
+	}
+}
+
+// A link recovered from its release name alone has no release identity, so the
+// name plus content identity is the strongest evidence available. Size can only
+// corroborate that match, and only between like-for-like values: a completed
+// NZB row records its encoded payload size, not the indexer's release size, so
+// that difference must never reject the row.
+func TestStremioSelectRecoveredReleaseSizeEvidence(t *testing.T) {
+	now := time.Now()
+	title := sanitizeFilename(expiredPlayTitle)
+	norm := normalizeTitleForMatching(title)
+	const listingSize = int64(9_000_000_000)
+	identity := "identity-1"
+
+	withIndexerSize := func(item *database.ImportQueueItem, size int64) *database.ImportQueueItem {
+		encoded, err := encodeStremioQueueMetadata(stremioQueueMetadata{
+			ContentKey:  "movie:tt123:0:0",
+			IndexerSize: size,
+		})
+		require.NoError(t, err)
+		item.Metadata = encoded
+		return item
+	}
+	row := func(suffix string) *database.ImportQueueItem {
+		item := cachedItem("/config/.nzbs/Movies/"+title+"-"+suffix+".nzb",
+			"/storage/"+suffix+"/"+title+".mkv", timePtr(now))
+		item.ContentIdentity = &identity
+		return item
+	}
+
+	payloadSize := int64(8_500_000_000)
+	payloadRow := row("payload-size")
+	payloadRow.FileSize = &payloadSize
+
+	matching := withIndexerSize(row("matching"), listingSize)
+	mismatching := withIndexerSize(row("mismatching"), payloadSize)
+	newerMismatch := withIndexerSize(row("newer-mismatch"), payloadSize)
+	newerMismatch.CompletedAt = timePtr(now.Add(time.Hour))
+
+	tests := []struct {
+		name string
+		rows []*database.ImportQueueItem
+		want *database.ImportQueueItem
+	}{
+		{
+			name: "a matching indexer size confirms the row",
+			rows: []*database.ImportQueueItem{matching},
+			want: matching,
+		},
+		{
+			name: "an indexer size that disagrees rejects the row",
+			rows: []*database.ImportQueueItem{mismatching},
+		},
+		{
+			name: "an NZB payload size is not comparable and does not reject",
+			rows: []*database.ImportQueueItem{payloadRow},
+			want: payloadRow,
+		},
+		{
+			name: "a matching indexer size breaks the identity tie",
+			rows: []*database.ImportQueueItem{newerMismatch, matching},
+			want: matching,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := stremioSelectRecoveredRelease(tt.rows, norm, "", listingSize, 24)
+			assert.Equal(t, tt.want, got)
 		})
 	}
 }

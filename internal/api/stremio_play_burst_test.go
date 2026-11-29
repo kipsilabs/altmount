@@ -1,9 +1,11 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -257,6 +259,57 @@ func TestStremioImportFailureIsRememberedAcrossPlayRequests(t *testing.T) {
 	resp := s.play(t, "release="+url.QueryEscape(token)+"&type=movie&id=tt123")
 	assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
 	assert.Equal(t, before, countRows(), "the second play must not enqueue the known-failed release")
+}
+
+// A skipped candidate costs no fetch, so it must not spend the fetch budget.
+// The fallback list can repeat a release the burst already tried; those repeats
+// are skipped, and a playable release further down the list is still reached.
+func TestStremioPlayFallbackReachesReleaseBehindSkippedCandidates(t *testing.T) {
+	s := newExpiredPlayServer(t)
+
+	const repeatCount = 5
+	const firstGUID = "budget-first-guid"
+	firstTitle := expiredPlayTitle + ".FIRST"
+	var results strings.Builder
+	results.WriteString(`[{"title":"` + firstTitle + `","downloadUrl":"https://indexer.example/budget-first.nzb","protocol":"usenet","guid":"` + firstGUID + `"}`)
+	repeats := make([]string, 0, repeatCount)
+	for i := 0; i < repeatCount; i++ {
+		// A different URL keeps every listing; the shared GUID makes them all
+		// the same release as the first candidate, so the burst fetches it once.
+		repeatTitle := fmt.Sprintf("%s.REPEAT%d", expiredPlayTitle, i)
+		repeats = append(repeats, sanitizeFilename(repeatTitle))
+		results.WriteString(fmt.Sprintf(`,{"title":"%s","downloadUrl":"https://indexer.example/budget-repeat-%d.nzb","protocol":"usenet","guid":"%s"}`,
+			repeatTitle, i, firstGUID))
+	}
+	liveTitle := expiredPlayTitle + ".LIVE"
+	results.WriteString(`,{"title":"` + liveTitle + `","downloadUrl":"https://indexer.example/budget-live.nzb","protocol":"usenet","guid":"budget-live-guid"}]`)
+	s.setIndexerResults(results.String())
+
+	// One fallback fetch: the old loop counted each skipped repeat as an attempt
+	// and stopped before the live release.
+	s.server.configManager.GetConfig().Stremio.MaxFallbackReleases = 1
+
+	firstCand := stremioPlayCandidate{
+		Title:       firstTitle,
+		SafeTitle:   sanitizeFilename(firstTitle),
+		DownloadURL: "https://indexer.example/budget-first.nzb",
+		Source:      "prowlarr",
+		GUID:        firstGUID,
+	}
+	token, err := s.server.storeStremioReleaseRef(firstCand)
+	require.NoError(t, err)
+
+	resp := s.play(t, "release="+url.QueryEscape(token)+"&type=movie&id=tt123")
+	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+
+	assert.True(t, s.server.stremioFailures.Has(firstCand.SafeTitle, time.Hour),
+		"the first candidate was attempted")
+	assert.True(t, s.server.stremioFailures.Has(sanitizeFilename(liveTitle), time.Hour),
+		"the playable release behind the skipped repeats must be attempted")
+	for _, repeat := range repeats {
+		assert.False(t, s.server.stremioFailures.Has(repeat, time.Hour),
+			"a release the burst already tried must not be fetched again")
+	}
 }
 
 // A fallback chain must not stop on a release that is already known to be dead:
