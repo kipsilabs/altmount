@@ -24,6 +24,7 @@ import (
 	"github.com/kipsilabs/altmount/internal/pool"
 	"github.com/kipsilabs/altmount/internal/progress"
 	"github.com/kipsilabs/altmount/internal/rclone"
+	"github.com/kipsilabs/altmount/internal/stremio"
 	"github.com/kipsilabs/altmount/internal/updater"
 	"github.com/kipsilabs/altmount/internal/version"
 	"golang.org/x/sync/singleflight"
@@ -101,6 +102,9 @@ type Server struct {
 	// stremioFailures records releases that failed without leaving a 'failed' queue row,
 	// so they stop being offered in the stream list.
 	stremioFailures *stremioFailureCache
+	// stremioListings serves repeated successful indexer listings from memory
+	// for stremio.search_cache_ttl_seconds.
+	stremioListings *stremio.ListingCache
 }
 
 // NewServer creates a new API server that can optionally register routes on the provided mux (for backwards compatibility)
@@ -129,6 +133,7 @@ func NewServer(
 	server := &Server{
 		config:              config,
 		stremioFailures:     newStremioFailureCache(),
+		stremioListings:     stremio.NewListingCache(),
 		stremioReleaseRefs:  make(map[string]stremioReleaseRef),
 		queueRepo:           queueRepo,
 		healthRepo:          healthRepo,
