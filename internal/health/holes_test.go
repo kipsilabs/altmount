@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/javi11/nntppool/v5"
 	"github.com/kipsilabs/altmount/internal/config"
 	"github.com/kipsilabs/altmount/internal/database"
 	"github.com/kipsilabs/altmount/internal/holes"
@@ -18,7 +19,6 @@ import (
 	"github.com/kipsilabs/altmount/internal/pool"
 	"github.com/kipsilabs/altmount/internal/testsupport/fakepool"
 	"github.com/kipsilabs/altmount/internal/usenet"
-	"github.com/javi11/nntppool/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -349,7 +349,7 @@ func TestHealthCheckHoleRecordedDuringSweepIsNotHealthy(t *testing.T) {
 // nothing about the file: the check is inconclusive, never healthy.
 func TestHealthCheckUnreadableMetadataAfterCleanSweepIsInconclusive(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
+		name      string
 		breakMeta func(t *testing.T, path string)
 	}{
 		{name: "read error", breakMeta: func(t *testing.T, path string) {
