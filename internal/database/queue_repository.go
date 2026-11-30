@@ -341,6 +341,51 @@ func (r *QueueRepository) GetContentIdentity(ctx context.Context, itemID int64) 
 	return identity.String, nil
 }
 
+// ListCompletedWithStaleContentIdentity returns completed rows whose stored
+// identity does not start with currentPrefix, newest first. The bounded limit
+// keeps the startup backfill from reading every store in a large library; rows
+// beyond the limit are left for a later pass and new completions are refreshed
+// directly by the importer.
+func (r *QueueRepository) ListCompletedWithStaleContentIdentity(ctx context.Context, currentPrefix string, limit int) ([]*ImportQueueItem, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	query := `SELECT id, download_id, nzb_path, relative_path, category, priority, status, created_at, updated_at,
+			       started_at, completed_at, retry_count, max_retries, error_message, batch_id, metadata, file_size, storage_path, target_path, indexer, content_identity
+			FROM import_queue
+			WHERE status = 'completed'
+			  AND storage_path IS NOT NULL
+			  AND storage_path != ''
+			  AND content_identity IS NOT NULL
+			  AND content_identity <> ''
+			  AND content_identity NOT LIKE ?
+			ORDER BY COALESCE(completed_at, updated_at, created_at) DESC, id DESC
+			LIMIT ?`
+
+	rows, err := r.db.QueryContext(ctx, query, currentPrefix+"%", limit)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list completed rows with stale content identities: %w", err)
+	}
+	defer rows.Close()
+
+	var items []*ImportQueueItem
+	for rows.Next() {
+		var item ImportQueueItem
+		err := rows.Scan(
+			&item.ID, &item.DownloadID, &item.NzbPath, &item.RelativePath, &item.Category, &item.Priority, &item.Status,
+			&item.CreatedAt, &item.UpdatedAt, &item.StartedAt, &item.CompletedAt,
+			&item.RetryCount, &item.MaxRetries, &item.ErrorMessage, &item.BatchID, &item.Metadata, &item.FileSize, &item.StoragePath, &item.TargetPath,
+			&item.Indexer, &item.ContentIdentity,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan completed row with stale content identity: %w", err)
+		}
+		items = append(items, &item)
+	}
+
+	return items, rows.Err()
+}
+
 // nzbBasenameLikePatterns returns LIKE patterns matching any queue path ending
 // in filename. They cover the plain "<dir>/<basename>" form as well as the
 // "<id>-<basename>" form ensurePersistentNzb applies when the plain destination

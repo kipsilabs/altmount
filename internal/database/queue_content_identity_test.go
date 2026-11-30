@@ -220,3 +220,60 @@ func TestClaimNextQueueItemSerialisesIdenticalReleases(t *testing.T) {
 	require.NotNil(t, claimed)
 	require.Equal(t, second.ID, claimed.ID)
 }
+
+// TestListCompletedWithStaleContentIdentity bounds the startup backfill to rows
+// that actually need rewriting: completed imports with storage whose stored
+// value does not carry the current scheme prefix.
+func TestListCompletedWithStaleContentIdentity(t *testing.T) {
+	sqlDB, err := sql.Open("sqlite3", ":memory:")
+	require.NoError(t, err)
+	defer sqlDB.Close()
+	setupQueueSchema(t, sqlDB)
+
+	repo := NewQueueRepository(sqlDB, DialectSQLite)
+	ctx := context.Background()
+	size := int64(100)
+
+	seed := func(nzbPath, identity string, withStorage bool) *ImportQueueItem {
+		item := &ImportQueueItem{
+			NzbPath:         nzbPath,
+			Status:          QueueStatusPending,
+			Priority:        QueuePriorityNormal,
+			MaxRetries:      3,
+			FileSize:        &size,
+			ContentIdentity: &identity,
+		}
+		if withStorage {
+			item.StoragePath = strPtr("/complete/" + nzbPath)
+		}
+		require.NoError(t, repo.AddToQueue(ctx, item))
+		require.NoError(t, repo.SetContentIdentity(ctx, item.ID, identity))
+		return item
+	}
+
+	stale := seed("/queue/stale.nzb", "0123456789abcdef", true)
+	seed("/queue/current.nzb", "v2:current", true)
+	seed("/queue/nostorage.nzb", "0123456789abcdee", false)
+	seed("/queue/pending.nzb", "0123456789abcdef", true)
+
+	for _, item := range []*ImportQueueItem{stale} {
+		require.NoError(t, repo.UpdateQueueItemStatus(ctx, item.ID, QueueStatusCompleted, nil))
+	}
+	// The current and storage-less rows are completed too, so only the stale
+	// completed row should remain.
+	for _, path := range []string{"/queue/current.nzb", "/queue/nostorage.nzb"} {
+		var id int64
+		require.NoError(t, sqlDB.QueryRow(`SELECT id FROM import_queue WHERE nzb_path = ?`, path).Scan(&id))
+		require.NoError(t, repo.UpdateQueueItemStatus(ctx, id, QueueStatusCompleted, nil))
+	}
+
+	items, err := repo.ListCompletedWithStaleContentIdentity(ctx, "v2:", 10)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.Equal(t, stale.ID, items[0].ID)
+	require.Equal(t, "0123456789abcdef", *items[0].ContentIdentity)
+
+	items, err = repo.ListCompletedWithStaleContentIdentity(ctx, "v2:", 0)
+	require.NoError(t, err)
+	require.Empty(t, items, "a non-positive limit disables the pass")
+}

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"log/slog"
 	"os"
 	"regexp"
 	"sort"
@@ -12,7 +13,10 @@ import (
 
 	"github.com/javi11/nzbparser"
 	"github.com/kipsilabs/altmount/internal/database"
+	"github.com/kipsilabs/altmount/internal/holes"
 	"github.com/kipsilabs/altmount/internal/importer/parser"
+	"github.com/kipsilabs/altmount/internal/importer/utils/nzbtrim"
+	metapb "github.com/kipsilabs/altmount/internal/metadata/proto"
 	"github.com/kipsilabs/altmount/internal/nzbfile"
 )
 
@@ -22,6 +26,18 @@ import (
 // its values stop matching after this change. That is safe: an unmatched row
 // only means the admission takes the normal import path.
 const contentIdentityVersion = "altmount/content-identity/v2"
+
+// contentIdentityPrefix marks a stored identity produced by the current
+// whole-payload scheme. Earlier builds stored a bare 64-hex digest, which is
+// indistinguishable from a v2 digest without this marker; a row that still
+// carries a bare value is recomputed at completion or by the bounded backfill.
+const contentIdentityPrefix = "v2:"
+
+// isCurrentContentIdentity reports whether identity was written by the current
+// scheme. An empty value is not current: such rows have no identity at all.
+func isCurrentContentIdentity(identity string) bool {
+	return strings.HasPrefix(identity, contentIdentityPrefix)
+}
 
 // nzbPar2Pattern matches PAR2 recovery files, which do not carry release
 // payload and must not influence the admission identity.
@@ -189,14 +205,117 @@ func payloadIdentityHash(files []payloadFileIdentity) string {
 		h.Write(buf[:])
 		h.Write([]byte(file.identity))
 	}
-	return hex.EncodeToString(h.Sum(nil))
+	return contentIdentityPrefix + hex.EncodeToString(h.Sum(nil))
 }
 
-// recordContentIdentity stores the admission identity for a row that reached
-// completion without one. It is best-effort: a missing or unreadable NZB only
-// means this import cannot be used for de-duplication later.
+// analyzeNzbStoreForQueue computes the whole-payload identity from a persisted
+// .nzbz store. It mirrors analyzeParsedNzb: PAR2 recovery files are ignored,
+// ordering is canonical, and a file with an incomplete message-ID list yields
+// no identity. Synthesised hole placeholders are skipped because they name no
+// posted article and never exist in the raw NZB the admission hashed.
+func analyzeNzbStoreForQueue(store *metapb.NzbStore) (int64, string) {
+	if store == nil || len(store.Files) == 0 {
+		return 0, ""
+	}
+
+	var totalSize int64
+	files := make([]payloadFileIdentity, 0, len(store.Files))
+	for _, file := range store.Files {
+		if file == nil {
+			continue
+		}
+		if nzbPar2Pattern.MatchString(storeFileFilename(file)) {
+			continue
+		}
+
+		segments := make(nzbparser.NzbSegments, 0, len(file.Segments))
+		for _, segment := range file.Segments {
+			if segment == nil || holes.IsPlaceholderID(segment.Id) {
+				continue
+			}
+			segments = append(segments, nzbparser.NzbSegment{
+				Bytes:  int(segment.Bytes),
+				Number: int(segment.Number),
+				ID:     segment.Id,
+			})
+		}
+		segmentIDs, size := orderedSegmentIDs(segments)
+		totalSize += size
+		if size <= 0 {
+			continue
+		}
+		if len(segmentIDs) == 0 {
+			return totalSize, ""
+		}
+		files = append(files, payloadFileIdentity{
+			size:     size,
+			identity: payloadFileIdentityHash(size, segmentIDs),
+		})
+	}
+
+	if len(files) == 0 {
+		return totalSize, ""
+	}
+	return totalSize, payloadIdentityHash(files)
+}
+
+// storeFileFilename recovers the payload filename from a store entry's subject,
+// which is the only name the store keeps. analyzeParsedNzb sees the same name
+// through nzbparser's subject scan, so PAR2 exclusion stays identical.
+func storeFileFilename(file *metapb.NzbFileEntry) string {
+	subject, err := nzbparser.ParseSubject(file.Subject)
+	if err != nil {
+		return ""
+	}
+	return nzbtrim.TrimSurroundingQuotes(subject.Filename)
+}
+
+// contentIdentityForItem recomputes a row's identity from the best material the
+// importer still holds: the raw NZB while it exists, or the .nzbz store after a
+// successful import has dropped it. It returns "" when neither is readable, and
+// never deletes or rewrites either source.
+func (s *Service) contentIdentityForItem(ctx context.Context, item *database.ImportQueueItem) string {
+	if item == nil {
+		return ""
+	}
+	if item.NzbPath != "" {
+		if _, err := os.Stat(item.NzbPath); err == nil {
+			if _, identity, err := s.analyzeNzbForQueue(item.NzbPath); err == nil && identity != "" {
+				return identity
+			}
+		}
+	}
+	return s.contentIdentityFromStore(item)
+}
+
+// contentIdentityFromStore recomputes the identity from a row's persisted
+// .nzbz store. The store keeps the release's file entries and message-IDs after
+// the raw NZB is deleted, so a completed row can still be brought to the
+// current scheme without downloading anything.
+func (s *Service) contentIdentityFromStore(item *database.ImportQueueItem) string {
+	if s.metadataService == nil || item == nil || item.NzbPath == "" {
+		return ""
+	}
+	storeRef := nzbStoreRef(s.nzbConfigDir(), item.Category, item.ID, item.NzbPath)
+	if storeRef == "" {
+		return ""
+	}
+	store, err := s.metadataService.Store().ReadStore(storeRef)
+	if err != nil {
+		return ""
+	}
+	_, identity := analyzeNzbStoreForQueue(store)
+	return identity
+}
+
+// recordContentIdentity stores or refreshes the admission identity for a row at
+// completion. A row whose stored value predates the current scheme is
+// overwritten when the material to recompute it is still available; a row whose
+// identity is already current is left untouched. It is best-effort: a missing or
+// unreadable NZB and store only mean this import cannot be used for
+// de-duplication later.
 func (s *Service) recordContentIdentity(ctx context.Context, item *database.ImportQueueItem) {
-	if s.database == nil || item == nil || item.NzbPath == "" {
+	if s.database == nil || item == nil {
 		return
 	}
 	existing, err := s.database.Repository.GetContentIdentity(ctx, item.ID)
@@ -205,15 +324,74 @@ func (s *Service) recordContentIdentity(ctx context.Context, item *database.Impo
 			"queue_id", item.ID, "error", err)
 		return
 	}
-	if existing != "" {
+	if isCurrentContentIdentity(existing) {
 		return
 	}
-	_, identity, err := s.analyzeNzbForQueue(item.NzbPath)
-	if err != nil || identity == "" {
+	identity := s.contentIdentityForItem(ctx, item)
+	if identity == "" {
+		if existing != "" {
+			s.log.DebugContext(ctx, "Keeping outdated content identity; no NZB or store left to recompute it",
+				"queue_id", item.ID)
+		}
 		return
 	}
 	if err := s.database.Repository.SetContentIdentity(ctx, item.ID, identity); err != nil {
 		s.log.WarnContext(ctx, "Failed to record content identity at completion",
 			"queue_id", item.ID, "error", err)
 	}
+}
+
+// contentIdentityBackfillLimit bounds the one-time startup pass over completed
+// rows written by an older build. Newest rows come first because name recovery
+// only considers completed rows inside nzb_ttl_hours, so the rows that can still
+// cost a search are the ones the pass reaches first.
+const contentIdentityBackfillLimit = 1000
+
+// backfillContentIdentities rewrites outdated identities on completed rows,
+// preferring the .nzbz store when the raw NZB is gone. Rows whose material is no
+// longer available are skipped and keep their old value: the name-recovery rule
+// still treats them as identity-bearing, so a same-name pair that includes one
+// stays ambiguous and costs one search per resume until nzb_ttl_hours ages the
+// row out. Nothing is deleted.
+func (s *Service) backfillContentIdentities(ctx context.Context) {
+	if s.database == nil {
+		return
+	}
+	items, err := s.database.Repository.ListCompletedWithStaleContentIdentity(
+		ctx, contentIdentityPrefix, contentIdentityBackfillLimit)
+	if err != nil {
+		s.log.WarnContext(ctx, "Failed to list completed rows with outdated content identities", "error", err)
+		return
+	}
+	if len(items) == 0 {
+		return
+	}
+
+	updated, skipped := 0, 0
+	for _, item := range items {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+		identity := s.contentIdentityForItem(ctx, item)
+		if identity == "" {
+			skipped++
+			continue
+		}
+		if err := s.database.Repository.SetContentIdentity(ctx, item.ID, identity); err != nil {
+			s.log.WarnContext(ctx, "Failed to backfill content identity",
+				"queue_id", item.ID, "error", err)
+			continue
+		}
+		updated++
+	}
+
+	level := slog.LevelInfo
+	if skipped > 0 || len(items) == contentIdentityBackfillLimit {
+		level = slog.LevelWarn
+	}
+	s.log.Log(ctx, level, "Content identity backfill finished",
+		"candidates", len(items), "updated", updated, "skipped_unavailable_material", skipped,
+		"limit", contentIdentityBackfillLimit)
 }

@@ -716,6 +716,13 @@ func stremioIndexerAgrees(item *database.ImportQueueItem, requestIndexer string)
 // row indexer excludes that row for the same reason. Size only corroborates a
 // match between like-for-like values and never rejects a row whose recorded size
 // measures something else.
+//
+// A row whose identity could not be recomputed (its NZB and .nzbz store are both
+// gone) keeps its older, unprefixed value and still counts as identity-bearing.
+// It can never agree with a v2 identity, so a same-name pair that includes one
+// remains ambiguous and pays one search per resume until nzb_ttl_hours ages the
+// row out of the completed set. The rule deliberately does not relax to
+// identity-less matching for such a pair.
 func stremioSelectRecoveredRelease(rows []*database.ImportQueueItem, normTarget, requestIndexer string, requestSize int64, ttlHours int) *database.ImportQueueItem {
 	matches := make([]*database.ImportQueueItem, 0, len(rows))
 	for _, item := range rows {
@@ -907,13 +914,13 @@ func stripMediaExtensions(s string) string {
 	}
 }
 
-// stremioImporterHashSuffix matches the "-<hex>" suffix stremioPlayNzbFilename
-// appends to a queued NZB (8 bytes of SHA-256 rendered as 16 hex digits), on a
-// basename whose media extension was already removed. The 8..64 length window
-// accepts the importer's hash and older or future hash lengths while refusing to
-// strip a short hex run that belongs to the release name, such as "-2024" or
-// "-1080". A non-hex or separately punctuated suffix is not the importer's.
-var stremioImporterHashSuffix = regexp.MustCompile(`-[0-9a-fA-F]{8,64}$`)
+// stremioImporterHashSuffix matches the exact "-<hex>" suffix
+// stremioPlayNzbFilename appends to a queued NZB: 8 bytes of SHA-256 rendered
+// as 16 lowercase hex digits. Callers strip the media extension first, so the
+// suffix sits at the end of the basename. Only the importer's exact shape is
+// removed: a release tag such as "-DEADBEEF" (8 uppercase digits) or a shorter
+// hex run that belongs to the name is kept.
+var stremioImporterHashSuffix = regexp.MustCompile(`-[0-9a-f]{16}$`)
 
 // stremioQueueIDPrefix matches the queue id uniqueFailedNzbPath/persistentNzbPath
 // prepend when two imports share a basename: "<id>-<name>.nzb".

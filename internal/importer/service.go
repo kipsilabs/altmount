@@ -413,6 +413,10 @@ func (s *Service) Start(ctx context.Context) error {
 	// Start background cleanup of stale failed queue items
 	go s.runFailedItemCleanup(ctx)
 
+	// Bring completed rows written by an older build to the current content
+	// identity scheme, bounded so startup never walks an entire library.
+	go s.backfillContentIdentities(ctx)
+
 	// Start background sweeper for grabbed indexers cache
 	go s.runGrabbedIndexerSweeper(s.ctx)
 

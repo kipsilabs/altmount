@@ -495,6 +495,11 @@ func TestNormalizeReleaseNameForMatchingSuffix(t *testing.T) {
 			want: normalizeTitleForMatching("Film-2024"),
 		},
 		{
+			name: "an eight-hex release tag is part of the release name",
+			in:   "/complete/Film-DEADBEEF.mkv",
+			want: normalizeTitleForMatching("Film-DEADBEEF"),
+		},
+		{
 			name: "an underscore suffix is not the importer's",
 			in:   "/complete/" + expiredPlayTitle + "_71ceade2e434b5dd.mkv",
 			want: normalizeTitleForMatching(expiredPlayTitle + "_71ceade2e434b5dd"),
@@ -702,4 +707,59 @@ func TestStremioSelectRecoveredReleaseSizeEvidence(t *testing.T) {
 			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+// TestStremioSelectRecoveredReleaseBackfilledPairAgrees covers the mixed-scheme
+// pair: before backfill one row carries a bare v1 digest and the other a v2
+// identity, so the pair is ambiguous and the resume searches. Once the backfill
+// gives both the same v2 identity, the newest row is served without a search.
+func TestStremioSelectRecoveredReleaseBackfilledPairAgrees(t *testing.T) {
+	now := time.Now()
+	title := sanitizeFilename(expiredPlayTitle)
+	norm := normalizeTitleForMatching(title)
+
+	row := func(suffix string, completedAt time.Time, identity string) *database.ImportQueueItem {
+		item := cachedItem(
+			"/config/.nzbs/Movies/"+title+"-"+suffix+".nzb",
+			"/storage/"+suffix+"/"+title+".mkv",
+			timePtr(completedAt))
+		item.ContentIdentity = &identity
+		return item
+	}
+
+	legacy := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	current := "v2:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+	older := row("aaaaaaaaaaaaaaaa", now.Add(-2*time.Hour), legacy)
+	newer := row("bbbbbbbbbbbbbbbb", now.Add(-time.Hour), current)
+
+	require.Nil(t,
+		stremioSelectRecoveredRelease([]*database.ImportQueueItem{older, newer}, norm, "", 0, 24),
+		"a mixed v1/v2 pair must stay ambiguous rather than guess")
+
+	// This is what the bounded backfill writes: both rows now carry the same v2
+	// identity for the release.
+	older.ContentIdentity = &current
+	got := stremioSelectRecoveredRelease([]*database.ImportQueueItem{older, newer}, norm, "", 0, 24)
+	require.Same(t, newer, got, "after backfill the newest row is served without a search")
+}
+
+// TestStremioSelectRecoveredReleaseKeepsEightHexReleaseTag guards the matching
+// hash window: "-DEADBEEF" is a release tag, not the importer's 16-lowercase-hex
+// suffix. Stripping it would let a play link for "Film-DEADBEEF" resolve to the
+// bytes of the different release named "Film".
+func TestStremioSelectRecoveredReleaseKeepsEightHexReleaseTag(t *testing.T) {
+	now := time.Now()
+	identity := "v2:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	film := cachedItem("/config/.nzbs/Movies/Film.nzb", "/storage/film/Film.mkv", timePtr(now))
+	film.ContentIdentity = &identity
+
+	require.Same(t, film,
+		stremioSelectRecoveredRelease([]*database.ImportQueueItem{film},
+			normalizeReleaseNameForMatching("Film"), "", 0, 24),
+		"the plain title still matches its own row")
+
+	require.Nil(t,
+		stremioSelectRecoveredRelease([]*database.ImportQueueItem{film},
+			normalizeReleaseNameForMatching("Film-DEADBEEF"), "", 0, 24),
+		"an eight-hex release tag must not be stripped into another release's name")
 }

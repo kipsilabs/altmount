@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/javi11/nzbparser"
 	"github.com/kipsilabs/altmount/internal/database"
 	"github.com/kipsilabs/altmount/internal/metadata"
 	"github.com/stretchr/testify/require"
@@ -514,4 +515,127 @@ func TestAddToQueueDoesNotMergePacksSharingLargestFileAndTotalSize(t *testing.T)
 	require.Equal(t, database.QueueStatusPending, second.Status,
 		"a pack with different episodes must not be admitted as completed")
 	require.Nil(t, second.StoragePath)
+}
+
+// TestRecordContentIdentityOverwritesOutdatedIdentityAtCompletion covers a row
+// whose stored value predates the v2 prefix. Completion recomputes it from the
+// raw NZB that is still on disk and overwrites the old value in place.
+func TestRecordContentIdentityOverwritesOutdatedIdentityAtCompletion(t *testing.T) {
+	s, configDir := newDedupTestService(t)
+	ctx := context.Background()
+
+	path := writeNzb(t, filepath.Join(configDir, "uploads"),
+		"Outdated.nzb",
+		nzbWithSegmentBytes("Outdated.mkv", 100, "seg-a@example", "seg-b@example"))
+	item, err := s.AddToQueue(ctx, path, nil, nil, nil, nil, nil, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.Remove(item.NzbPath) })
+	require.NotNil(t, item.ContentIdentity)
+	require.True(t, strings.HasPrefix(*item.ContentIdentity, contentIdentityPrefix))
+	current := *item.ContentIdentity
+
+	// Simulate the bare 64-hex value an earlier build stored.
+	legacy := strings.TrimPrefix(current, contentIdentityPrefix)
+	require.NotEqual(t, current, legacy)
+	require.NoError(t, s.database.Repository.SetContentIdentity(ctx, item.ID, legacy))
+	completeWithStorage(t, s, item, filepath.Join(configDir, "complete", "Outdated"))
+
+	s.recordContentIdentity(ctx, item)
+
+	got, err := s.database.Repository.GetContentIdentity(ctx, item.ID)
+	require.NoError(t, err)
+	require.Equal(t, current, got, "completion must overwrite the outdated identity")
+}
+
+// TestBackfillContentIdentitiesRecomputesFromStore covers completed rows whose
+// raw NZB was dropped after import. The bounded startup pass must recompute the
+// identity from the .nzbz store and overwrite the outdated value.
+func TestBackfillContentIdentitiesRecomputesFromStore(t *testing.T) {
+	s, configDir := newDedupTestService(t)
+	s.metadataService = metadata.NewMetadataService(filepath.Join(configDir, "metadata"))
+	ctx := context.Background()
+
+	path := writeNzb(t, filepath.Join(configDir, "uploads"),
+		"Stored.nzb",
+		nzbWithFiles(
+			nzbTestFile{name: "episode-one.mkv", size: 100, segmentIDs: []string{"ep1-a@example", "ep1-b@example"}},
+			nzbTestFile{name: "episode-two.mkv", size: 200, segmentIDs: []string{"ep2-a@example"}},
+		))
+	item, err := s.AddToQueue(ctx, path, nil, nil, nil, nil, nil, nil)
+	require.NoError(t, err)
+	require.NotNil(t, item.ContentIdentity)
+	require.True(t, strings.HasPrefix(*item.ContentIdentity, contentIdentityPrefix))
+	current := *item.ContentIdentity
+	completeWithStorage(t, s, item, filepath.Join(configDir, "complete", "Stored"))
+
+	// Persist exactly what the processor writes, then drop the raw NZB.
+	file, err := os.Open(item.NzbPath)
+	require.NoError(t, err)
+	parsed, err := nzbparser.Parse(file)
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
+	store, _ := metadata.BuildStore(parsed)
+	storeRef := nzbStoreRef(configDir, item.Category, item.ID, item.NzbPath)
+	require.NotEmpty(t, storeRef)
+	require.NoError(t, s.metadataService.Store().WriteStore(storeRef, store))
+	require.NoError(t, os.Remove(item.NzbPath))
+
+	legacy := strings.TrimPrefix(current, contentIdentityPrefix)
+	require.NoError(t, s.database.Repository.SetContentIdentity(ctx, item.ID, legacy))
+
+	s.backfillContentIdentities(ctx)
+
+	got, err := s.database.Repository.GetContentIdentity(ctx, item.ID)
+	require.NoError(t, err)
+	require.Equal(t, current, got, "the store must reproduce the raw NZB's identity")
+}
+
+// TestBackfillKeepsIdentityWhenMaterialIsGone covers the skip path: a row whose
+// raw NZB and store are both unavailable keeps its old identity. The
+// name-recovery rule still treats it as identity-bearing, so nothing is relaxed
+// or deleted.
+func TestBackfillKeepsIdentityWhenMaterialIsGone(t *testing.T) {
+	s, configDir := newDedupTestService(t)
+	s.metadataService = metadata.NewMetadataService(filepath.Join(configDir, "metadata"))
+	ctx := context.Background()
+
+	path := writeNzb(t, filepath.Join(configDir, "uploads"),
+		"Gone.nzb",
+		nzbWithSegmentBytes("Gone.mkv", 100, "seg-gone-a@example", "seg-gone-b@example"))
+	item, err := s.AddToQueue(ctx, path, nil, nil, nil, nil, nil, nil)
+	require.NoError(t, err)
+	completeWithStorage(t, s, item, filepath.Join(configDir, "complete", "Gone"))
+	require.NoError(t, os.Remove(item.NzbPath))
+
+	legacy := strings.TrimPrefix(*item.ContentIdentity, contentIdentityPrefix)
+	require.NoError(t, s.database.Repository.SetContentIdentity(ctx, item.ID, legacy))
+
+	s.backfillContentIdentities(ctx)
+
+	got, err := s.database.Repository.GetContentIdentity(ctx, item.ID)
+	require.NoError(t, err)
+	require.Equal(t, legacy, got, "an unrecomputable row must keep its identity, not be cleared")
+}
+
+// TestContentIdentityPrefixSurvivesQueueReadPath pins the stored form through
+// the repository reads the worker and Stremio recovery use.
+func TestContentIdentityPrefixSurvivesQueueReadPath(t *testing.T) {
+	s, configDir := newDedupTestService(t)
+	ctx := context.Background()
+
+	path := writeNzb(t, filepath.Join(configDir, "uploads"),
+		"RoundTrip.nzb",
+		nzbWithSegmentBytes("RoundTrip.mkv", 100, "seg-rt-a@example", "seg-rt-b@example"))
+	item, err := s.AddToQueue(ctx, path, nil, nil, nil, nil, nil, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.Remove(item.NzbPath) })
+	require.NotNil(t, item.ContentIdentity)
+	require.True(t, strings.HasPrefix(*item.ContentIdentity, contentIdentityPrefix))
+	want := *item.ContentIdentity
+
+	claimed, err := s.database.Repository.ClaimNextQueueItem(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, claimed)
+	require.NotNil(t, claimed.ContentIdentity)
+	require.Equal(t, want, *claimed.ContentIdentity)
 }
