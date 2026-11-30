@@ -916,11 +916,12 @@ func stripMediaExtensions(s string) string {
 
 // stremioImporterHashSuffix matches the exact "-<hex>" suffix
 // stremioPlayNzbFilename appends to a queued NZB: 8 bytes of SHA-256 rendered
-// as 16 lowercase hex digits. Callers strip the media extension first, so the
-// suffix sits at the end of the basename. Only the importer's exact shape is
-// removed: a release tag such as "-DEADBEEF" (8 uppercase digits) or a shorter
-// hex run that belongs to the name is kept.
-var stremioImporterHashSuffix = regexp.MustCompile(`-[0-9a-f]{16}$`)
+// as 16 lowercase hex digits. It is extension-aware, so it still matches when a
+// caller has not already removed a media extension (and for extensions the
+// known list does not cover). Only the importer's exact shape is removed: a
+// release tag such as "-DEADBEEF" (8 uppercase digits) or a shorter hex run
+// that belongs to the name is kept.
+var stremioImporterHashSuffix = regexp.MustCompile(`-[0-9a-f]{16}(?:\.[A-Za-z0-9]+)?$`)
 
 // stremioQueueIDPrefix matches the queue id uniqueFailedNzbPath/persistentNzbPath
 // prepend when two imports share a basename: "<id>-<name>.nzb".

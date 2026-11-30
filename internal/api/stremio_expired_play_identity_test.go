@@ -500,6 +500,11 @@ func TestNormalizeReleaseNameForMatchingSuffix(t *testing.T) {
 			want: normalizeTitleForMatching("Film-DEADBEEF"),
 		},
 		{
+			name: "importer hash before an extension outside the known list is removed",
+			in:   "/complete/" + expiredPlayTitle + "-71ceade2e434b5dd.ts",
+			want: title,
+		},
+		{
 			name: "an underscore suffix is not the importer's",
 			in:   "/complete/" + expiredPlayTitle + "_71ceade2e434b5dd.mkv",
 			want: normalizeTitleForMatching(expiredPlayTitle + "_71ceade2e434b5dd"),
