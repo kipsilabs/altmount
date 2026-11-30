@@ -454,8 +454,9 @@ type StremioConfig struct {
 	NzbTTLHours int `yaml:"nzb_ttl_hours" mapstructure:"nzb_ttl_hours" json:"nzb_ttl_hours"`
 	// SearchCacheTTLSeconds is how long a successful indexer listing for one
 	// movie or episode is served from memory before the indexers are searched
-	// again. Failures and empty listings are never cached. Kept in memory, so a
-	// restart starts it empty. Set to 0 to disable it. Defaults to 120 seconds.
+	// again. Failures, partial listings and empty listings are never cached.
+	// Kept in memory, so a restart starts it empty. Set to 0 to disable it.
+	// Defaults to 120 seconds.
 	SearchCacheTTLSeconds int `yaml:"search_cache_ttl_seconds" mapstructure:"search_cache_ttl_seconds" json:"search_cache_ttl_seconds"`
 	// NzbGrabCacheHours makes POST /api/nzb/streams reuse the import of an nzb_url
 	// requested again within this many hours, instead of fetching the NZB from the

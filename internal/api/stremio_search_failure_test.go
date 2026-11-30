@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"sync/atomic"
 	"testing"
 
@@ -21,6 +22,17 @@ import (
 // newStremioAddonTestApp wires the real handler against a fake Prowlarr and an
 // empty library, so the test sees exactly what Stremio would receive.
 func newStremioAddonTestApp(t *testing.T, indexerURL string, listings *stremio.ListingCache) (*fiber.App, string) {
+	t.Helper()
+	return newStremioAddonTestAppWithConfig(t, func(cfg *config.Config) {
+		cfg.Stremio.Prowlarr.Enabled = boolPtr(true)
+		cfg.Stremio.Prowlarr.Host = indexerURL
+		cfg.Stremio.Prowlarr.APIKey = "indexer-key"
+	}, listings)
+}
+
+// newStremioAddonTestAppWithConfig is newStremioAddonTestApp with the provider
+// configuration supplied by the caller.
+func newStremioAddonTestAppWithConfig(t *testing.T, configure func(*config.Config), listings *stremio.ListingCache) (*fiber.App, string) {
 	t.Helper()
 
 	metadata := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -46,9 +58,7 @@ func newStremioAddonTestApp(t *testing.T, indexerURL string, listings *stremio.L
 
 	cfg := &config.Config{}
 	cfg.Stremio.Enabled = boolPtr(true)
-	cfg.Stremio.Prowlarr.Enabled = boolPtr(true)
-	cfg.Stremio.Prowlarr.Host = indexerURL
-	cfg.Stremio.Prowlarr.APIKey = "indexer-key"
+	configure(cfg)
 	cfg.Stremio.SearchCacheTTLSeconds = 120
 
 	server := &Server{
@@ -82,7 +92,9 @@ func TestStremioAddonStreamReportsIndexerFailure(t *testing.T) {
 	var body map[string]any
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
 	require.Equal(t, "indexer search failed", body["error"])
-	require.NotContains(t, body, "streams", "a failed search must not masquerade as an empty stream list")
+	streams, ok := body["streams"].([]any)
+	require.True(t, ok, "the failure body must carry the streams array a Stremio client expects")
+	require.Empty(t, streams)
 }
 
 func TestStremioAddonStreamServesCachedListing(t *testing.T) {
@@ -119,4 +131,81 @@ func TestStremioAddonStreamServesCachedListing(t *testing.T) {
 	require.NoError(t, json.NewDecoder(secondResp.Body).Decode(&secondBody))
 	require.Len(t, secondBody.Streams, 1)
 	require.Equal(t, afterFirst, hits.Load(), "the second request must be served from the listing cache")
+}
+
+// emptyNewsnabIndexer starts a healthy indexer that answers every query with
+// an empty feed.
+func emptyNewsnabIndexer(t *testing.T) string {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/xml")
+		_, _ = w.Write([]byte(`<?xml version="1.0"?><rss version="2.0"><channel><title>empty</title></channel></rss>`))
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+// failingNewsnabIndexer starts an indexer whose caps and searches all fail.
+func failingNewsnabIndexer(t *testing.T) string {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "indexer down", http.StatusInternalServerError)
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+func newsnabIndexers(urls ...string) []config.NewsnabIndexerConfig {
+	indexers := make([]config.NewsnabIndexerConfig, 0, len(urls))
+	for i, url := range urls {
+		indexers = append(indexers, config.NewsnabIndexerConfig{
+			ID:      "indexer-" + strconv.Itoa(i),
+			Name:    "indexer-" + strconv.Itoa(i),
+			URL:     url,
+			APIKey:  "indexer-key",
+			Enabled: true,
+		})
+	}
+	return indexers
+}
+
+func TestStremioAddonStreamReturnsEmptyWhenOneProviderFails(t *testing.T) {
+	app, key := newStremioAddonTestAppWithConfig(t, func(cfg *config.Config) {
+		cfg.Stremio.Indexers.Provider = "newsnab"
+		cfg.Stremio.Indexers.Newsnab = newsnabIndexers(
+			failingNewsnabIndexer(t),
+			emptyNewsnabIndexer(t),
+			emptyNewsnabIndexer(t),
+		)
+	}, stremio.NewListingCache())
+
+	resp, err := app.Test(httptest.NewRequest(http.MethodGet, "/stremio/"+key+"/stream/series/tt7441658:2:1.json", nil), -1)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+
+	require.Equal(t, http.StatusOK, resp.StatusCode,
+		"one failed indexer out of three must not turn an empty listing into a 503")
+
+	var body struct {
+		Streams []any `json:"streams"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+	require.Empty(t, body.Streams)
+}
+
+func TestStremioAddonStreamReportsFailureWhenEveryProviderFails(t *testing.T) {
+	app, key := newStremioAddonTestAppWithConfig(t, func(cfg *config.Config) {
+		cfg.Stremio.Indexers.Provider = "newsnab"
+		cfg.Stremio.Indexers.Newsnab = newsnabIndexers(
+			failingNewsnabIndexer(t),
+			failingNewsnabIndexer(t),
+		)
+	}, stremio.NewListingCache())
+
+	resp, err := app.Test(httptest.NewRequest(http.MethodGet, "/stremio/"+key+"/stream/series/tt7441658:2:1.json", nil), -1)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+
+	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+	require.NotEmpty(t, resp.Header.Get("Retry-After"))
 }

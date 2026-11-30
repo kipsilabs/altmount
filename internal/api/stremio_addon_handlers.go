@@ -55,8 +55,12 @@ func emptyStreamsResponse(c *fiber.Ctx) error {
 // retrying.
 func stremioSearchFailureResponse(c *fiber.Ctx) error {
 	c.Set("Retry-After", "30")
+	// Keep the streams key present: a strict Stremio client parses the array
+	// without checking the status code, and a missing key can make it treat the
+	// response as malformed instead of as a retryable failure.
 	return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
-		"error": "indexer search failed",
+		"error":   "indexer search failed",
+		"streams": []any{},
 	})
 }
 

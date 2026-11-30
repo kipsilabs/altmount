@@ -17,9 +17,9 @@ import (
 )
 
 // ErrIndexerSearchUnavailable reports that the indexer search produced no
-// listing because at least one provider query failed. Callers must not present
-// this as "no releases": an empty list means every provider answered and found
-// nothing, while a failure means the answer is unknown and worth retrying.
+// listing because most provider queries failed. Callers must not present this
+// as "no releases": an empty list means the providers that answered found
+// nothing, while this error means the answer is unknown and worth retrying.
 var ErrIndexerSearchUnavailable = errors.New("stremio: indexer search unavailable")
 
 // SearchParams contains the query parameters for a Stremio stream search.
@@ -133,6 +133,11 @@ type SearchInspectResult struct {
 	ActiveResults    int             `json:"active_results"`
 	DiscardedResults int             `json:"discarded_results"`
 	Releases         []ScoredRelease `json:"releases"`
+
+	// providerFailures counts provider queries that failed while building this
+	// listing. It is not serialized: Search uses it to keep an incomplete
+	// listing out of the cache.
+	providerFailures int
 }
 
 // Search executes concurrent queries across all enabled providers, deduplicates and ranks results.
@@ -159,10 +164,12 @@ func (sc *SearchCoordinator) Search(ctx context.Context, params SearchParams) ([
 		}
 	}
 
-	// Cache only a real listing. An empty result stays uncached so a transient
-	// "no releases" answer is retried on the next request, and failures never
-	// reach this point.
-	if cacheKey != "" && len(active) > 0 {
+	// Cache only a complete, non-empty listing. An empty result stays uncached
+	// so a transient "no releases" answer is retried on the next request, and a
+	// listing built while any provider query failed is incomplete: caching it
+	// would pin a degraded answer for the whole TTL even after the provider
+	// recovers.
+	if cacheKey != "" && len(active) > 0 && inspect.providerFailures == 0 {
 		sc.listingCache.Put(cacheKey, active)
 	}
 	return active, nil
@@ -485,11 +492,11 @@ func (sc *SearchCoordinator) SearchInspect(ctx context.Context, params SearchPar
 		}
 	}
 
-	// The listing is empty and at least one provider query failed, so the
-	// search cannot claim there are no releases: the failed provider may have
-	// had the only matching ones. Other providers' results that were filtered
-	// out do not make the answer complete.
-	if len(activeList) == 0 && aggregated.failures > 0 {
+	// The listing is empty and most provider queries failed, so the search
+	// cannot claim there are no releases: the failed providers may have had the
+	// only matching ones. Other providers' results that were filtered out do
+	// not make the answer complete.
+	if len(activeList) == 0 && searchFailureIsInformative(aggregated.failures, aggregated.queries) {
 		return nil, fmt.Errorf("%w: %d of %d provider queries failed: %w",
 			ErrIndexerSearchUnavailable, aggregated.failures, aggregated.queries, errors.Join(aggregated.errs...))
 	}
@@ -504,7 +511,24 @@ func (sc *SearchCoordinator) SearchInspect(ctx context.Context, params SearchPar
 		ActiveResults:    len(activeList),
 		DiscardedResults: len(discardedList),
 		Releases:         allEvaluated,
+		providerFailures: aggregated.failures,
 	}, nil
+}
+
+// searchFailureIsInformative reports whether an empty listing should be
+// reported as unavailable rather than as "no releases".
+//
+// A failure is only informative when a strict majority of the provider queries
+// failed: the answers from the remaining minority cannot establish that no
+// release exists. Requiring every query to fail was rejected because a
+// majority outage with one surviving provider that answers with zero rows is
+// exactly when the missing providers most likely held the only matches.
+//
+// The threshold must not be "any failure": one dead indexer out of several
+// would turn every genuinely empty title into a persistent 503 (failures and
+// empties are never cached, so every retry would fail again).
+func searchFailureIsInformative(failures, queries int) bool {
+	return queries > 0 && failures*2 > queries
 }
 
 // toSearchResults adapts a provider-specific result slice (and its error) into
