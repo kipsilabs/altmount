@@ -77,7 +77,7 @@ func TestCheckStats_Corrupted(t *testing.T) {
 }
 
 func TestCheckStats_Inconclusive(t *testing.T) {
-	hc := newTestHealthCheckerWithVerifyContentEnabled(&fakeContentOpener{data: matroskaHeader()})
+	hc := newTestHealthCheckerWithVerifyContentEnabled(t, &fakeContentOpener{data: matroskaHeader()})
 	prep := preparedCheck{filePath: "/movie.mkv", totalSegments: 10, realSegments: 10}
 	res := usenet.ValidationResult{TotalChecked: 3, UnresolvedCount: 2, Err: errors.New("timeout")}
 
@@ -111,7 +111,7 @@ func TestCheckStats_MediaHeaderVerifiedOnlyWhenProbePassedInThisCheck(t *testing
 	on := true
 
 	// Probe ran and passed.
-	hc := newTestHealthCheckerWithVerifyContentEnabled(&fakeContentOpener{data: matroskaHeader()})
+	hc := newTestHealthCheckerWithVerifyContentEnabled(t, &fakeContentOpener{data: matroskaHeader()})
 	ev := hc.judgeValidation(context.Background(), prep(nil), full, nil)
 	require.Equal(t, EventTypeFileHealthy, ev.Type)
 	require.NotNil(t, ev.Stats)
@@ -126,21 +126,21 @@ func TestCheckStats_MediaHeaderVerifiedOnlyWhenProbePassedInThisCheck(t *testing
 	assert.False(t, ev.Stats.MediaHeaderVerified)
 
 	// Probe could not complete: unavailable is not verified.
-	hc = newTestHealthCheckerWithVerifyContentEnabled(&fakeContentOpener{err: errors.New("connection reset")})
+	hc = newTestHealthCheckerWithVerifyContentEnabled(t, &fakeContentOpener{err: errors.New("connection reset")})
 	ev = hc.judgeValidation(context.Background(), prep(&on), full, nil)
 	require.Equal(t, EventTypeFileHealthy, ev.Type)
 	require.NotNil(t, ev.Stats)
 	assert.False(t, ev.Stats.MediaHeaderVerified)
 
 	// Content failure is a corrupted event; it must not claim verification.
-	hc = newTestHealthCheckerWithVerifyContentEnabled(&fakeContentOpener{data: make([]byte, 512)})
+	hc = newTestHealthCheckerWithVerifyContentEnabled(t, &fakeContentOpener{data: make([]byte, 512)})
 	ev = hc.judgeValidation(context.Background(), prep(nil), full, nil)
 	require.Equal(t, EventTypeFileCorrupted, ev.Type)
 	require.NotNil(t, ev.Stats)
 	assert.False(t, ev.Stats.MediaHeaderVerified)
 
 	// Not a media file: no probe, no claim.
-	hc = newTestHealthCheckerWithVerifyContentEnabled(&fakeContentOpener{data: matroskaHeader()})
+	hc = newTestHealthCheckerWithVerifyContentEnabled(t, &fakeContentOpener{data: matroskaHeader()})
 	p = prep(nil)
 	p.filePath = "/readme.txt"
 	ev = hc.judgeValidation(context.Background(), p, full, nil)
@@ -194,11 +194,13 @@ func TestCheckStats_PatchedAndKnownHoles(t *testing.T) {
 	assert.True(t, event.Stats.PatchedByPAR2)
 	assert.False(t, event.Stats.FullCheck)
 
-	// Known holes persisted by earlier sweeps are reported.
+	// Known holes persisted by earlier sweeps are reported. An unrepaired
+	// known hole keeps the file degraded even after a clean sweep, and the
+	// verdict still carries the stats.
 	holed := newHoleTestEnv(t, "holed.mp4", 4*1024*1024, 1024)
 	require.NoError(t, holed.ms.AddKnownHoles(holed.filePath, []holes.Run{{Start: 5, Count: 1}}, holed.cfg.ProviderFingerprint()))
 	event = holed.checker.CheckFile(context.Background(), holed.filePath)
-	require.Equal(t, EventTypeFileHealthy, event.Type)
+	require.Equal(t, EventTypeFileCorrupted, event.Type)
 	require.NotNil(t, event.Stats)
 	assert.True(t, event.Stats.KnownHoles)
 }
