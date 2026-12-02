@@ -73,8 +73,27 @@ func TestStremioNzbGrabCacheHoursZeroRoundTrip(t *testing.T) {
 	}
 }
 
+// TestStremioSearchCacheTTLZeroRoundTrip guards the listing cache the same way:
+// a dropped 0 would silently re-enable caching at the next save.
+func TestStremioSearchCacheTTLZeroRoundTrip(t *testing.T) {
+	enabled := true
+	cfg := &config.Config{Stremio: config.StremioConfig{Enabled: &enabled, SearchCacheTTLSeconds: 0}}
+
+	data, err := json.Marshal(ToConfigAPIResponse(cfg, "").Stremio)
+	if err != nil {
+		t.Fatalf("marshal stremio response: %v", err)
+	}
+	if !strings.Contains(string(data), `"search_cache_ttl_seconds":0`) {
+		t.Errorf("expected search_cache_ttl_seconds:0 in response JSON, got: %s", data)
+	}
+}
+
 func TestStremioDefaults(t *testing.T) {
 	cfg := config.DefaultConfig(t.TempDir())
+
+	if cfg.Stremio.SearchCacheTTLSeconds != 120 {
+		t.Errorf("SearchCacheTTLSeconds = %d; want 120", cfg.Stremio.SearchCacheTTLSeconds)
+	}
 
 	if cfg.Stremio.NzbGrabCacheHours != 24 {
 		t.Errorf("NzbGrabCacheHours = %d; want 24", cfg.Stremio.NzbGrabCacheHours)

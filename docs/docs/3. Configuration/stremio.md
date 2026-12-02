@@ -45,6 +45,7 @@ Add the following block to your `config.yaml`:
 stremio:
   enabled: true
   nzb_ttl_hours: 24   # 0 = keep cached streams forever
+  search_cache_ttl_seconds: 120 # reuse a successful indexer listing for this long; 0 = no cache
   nzb_grab_cache_hours: 24 # reuse NZBs already grabbed from the same nzb_url; 0 = no cache
   skip_search_when_cached: false # Skip indexer search when matching cached streams exist
   base_url: ""        # optional — set if auto-detection gives the wrong origin
@@ -61,6 +62,7 @@ stremio:
 |-------|------|---------|-------------|
 | `enabled` | bool | `false` | Enable the Stremio integration |
 | `nzb_ttl_hours` | int | `24` | Hours before a cached NZB result expires. `0` means never expire. |
+| `search_cache_ttl_seconds` | int | `120` | Seconds a successful indexer listing for the same movie or episode is served from memory before the indexers are searched again. Failed and empty searches are not cached. Kept in memory, so a restart starts it empty. `0` disables it. |
 | `nzb_grab_cache_hours` | int | `24` | Hours an `nzb_url` sent to `/api/nzb/streams` (e.g. by AIOStreams) reuses its earlier import instead of grabbing the NZB again, sparing strict indexers. A completed import is reused only within `nzb_ttl_hours`. Kept in memory, so a restart starts it empty. `0` disables it. |
 | `skip_search_when_cached` | bool | `false` | Return matching cached imports and healthy library streams without searching indexers. Searches normally when no cached streams match. Respects NZB cache expiry; library streams follow the Reuse Library Releases setting. |
 | `base_url` | string | `""` | Public base URL used when building stream and manifest links (e.g. `https://altmount.example.com`). When empty, AltMount auto-detects the origin from the incoming request. Set this when running behind a reverse proxy or when the detected origin is wrong. |
@@ -167,6 +169,12 @@ GET <base_url>/stremio/<download_key>/stream/<type>/<id>.json
 
 When Stremio follows a `url`, AltMount downloads the NZB, queues it at high priority, waits
 for the download, and 302-redirects to the WebDAV media file. Your addon has no further work.
+
+If an indexer query fails or times out and the resulting listing would be empty, and no local
+or peer stream can be offered, the endpoint answers **503 Service Unavailable** with a
+`Retry-After` header instead of an empty stream list. An empty `200` means the providers
+answered and nothing matched; a `503` means the answer is unknown and the request should be
+retried.
 
 **JavaScript example:**
 

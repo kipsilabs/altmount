@@ -452,6 +452,12 @@ type StremioConfig struct {
 	// the same NZB is re-processed on the next request.
 	// Set to 0 to disable expiry (cache forever). Defaults to 24 hours.
 	NzbTTLHours int `yaml:"nzb_ttl_hours" mapstructure:"nzb_ttl_hours" json:"nzb_ttl_hours"`
+	// SearchCacheTTLSeconds is how long a successful indexer listing for one
+	// movie or episode is served from memory before the indexers are searched
+	// again. Failures, partial listings and empty listings are never cached.
+	// Kept in memory, so a restart starts it empty. Set to 0 to disable it.
+	// Defaults to 120 seconds.
+	SearchCacheTTLSeconds int `yaml:"search_cache_ttl_seconds" mapstructure:"search_cache_ttl_seconds" json:"search_cache_ttl_seconds"`
 	// NzbGrabCacheHours makes POST /api/nzb/streams reuse the import of an nzb_url
 	// requested again within this many hours, instead of fetching the NZB from the
 	// indexer once more. A completed import is reused only within NzbTTLHours.
@@ -2229,6 +2235,7 @@ func DefaultConfig(configDir ...string) *Config {
 		Stremio: StremioConfig{
 			Enabled:               &stremioEnabled,
 			NzbTTLHours:           24,
+			SearchCacheTTLSeconds: 120,
 			NzbGrabCacheHours:     24,
 			FailedReleaseTTLHours: 24,
 			MaxFallbackReleases:   2,

@@ -49,6 +49,21 @@ func emptyStreamsResponse(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"streams": []any{}})
 }
 
+// stremioSearchFailureResponse tells the client the listing could not be built
+// because the indexer search failed. Answering 200 with an empty list would
+// claim the title has no releases, which is false and stops the client from
+// retrying.
+func stremioSearchFailureResponse(c *fiber.Ctx) error {
+	c.Set("Retry-After", "30")
+	// Keep the streams key present: a strict Stremio client parses the array
+	// without checking the status code, and a missing key can make it treat the
+	// response as malformed instead of as a retryable failure.
+	return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
+		"error":   "indexer search failed",
+		"streams": []any{},
+	})
+}
+
 // resolveBaseURL returns the public base URL for building stream links.
 // Uses the configured base_url if set, otherwise auto-detects from the request.
 func resolveBaseURL(c *fiber.Ctx, configuredURL string) string {
@@ -260,7 +275,7 @@ func (s *Server) handleStremioAddonStream(c *fiber.Ctx) error {
 	results, cachedItems, err := s.searchStremioReleases(ctx, cfg, streamType, prowlarrType, imdbID, season, episode)
 	peerStreams := waitPeerStreams()
 	if err != nil && len(libraryStreams) == 0 && len(peerStreams) == 0 {
-		return emptyStreamsResponse(c)
+		return stremioSearchFailureResponse(c)
 	}
 
 	entries := buildStremioStreamEntries(results, cachedItems, cfg.Stremio.NzbTTLHours, time.Now(),
@@ -883,7 +898,8 @@ func (s *Server) searchStremioReleases(
 	season, episode int,
 ) ([]prowlarr.NZBResult, []*database.ImportQueueItem, error) {
 	coordCfg := s.buildStremioCoordinatorConfig(cfg)
-	coordinator := stremio.NewSearchCoordinator(coordCfg, httpclient.NewForExternal(cfg.Network, 30*time.Second))
+	coordinator := stremio.NewSearchCoordinator(coordCfg, httpclient.NewForExternal(cfg.Network, 30*time.Second),
+		stremio.WithListingCache(s.stremioListings, time.Duration(cfg.Stremio.SearchCacheTTLSeconds)*time.Second))
 
 	var tvdbID, title string
 	expectedTitle := ""
@@ -933,6 +949,7 @@ func (s *Server) searchStremioReleases(
 	})
 	if err != nil {
 		slog.WarnContext(ctx, "Stremio search coordinator error", "error", err, "imdb_id", imdbID)
+		return nil, nil, err
 	}
 
 	if len(scoredReleases) == 0 {

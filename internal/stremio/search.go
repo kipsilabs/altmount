@@ -2,6 +2,8 @@ package stremio
 
 import (
 	"context"
+	"crypto/sha256"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -13,6 +15,12 @@ import (
 	"github.com/kipsilabs/altmount/internal/newsnab"
 	"github.com/kipsilabs/altmount/internal/prowlarr"
 )
+
+// ErrIndexerSearchUnavailable reports that the indexer search produced no
+// listing because most provider queries failed. Callers must not present this
+// as "no releases": an empty list means the providers that answered found
+// nothing, while this error means the answer is unknown and worth retrying.
+var ErrIndexerSearchUnavailable = errors.New("stremio: indexer search unavailable")
 
 // SearchParams contains the query parameters for a Stremio stream search.
 type SearchParams struct {
@@ -50,6 +58,24 @@ type SearchCoordinator struct {
 	uaManager      *UserAgentManager
 	config         CoordinatorConfig
 	httpClient     *http.Client
+	listingCache   *ListingCache
+	listingTTL     time.Duration
+}
+
+// SearchOption customizes a SearchCoordinator without widening the config
+// struct shared with the configuration API.
+type SearchOption func(*SearchCoordinator)
+
+// WithListingCache serves repeated successful searches for the same content
+// from cache for ttl. A nil cache or a non-positive ttl disables it.
+func WithListingCache(cache *ListingCache, ttl time.Duration) SearchOption {
+	return func(sc *SearchCoordinator) {
+		if cache == nil || ttl <= 0 {
+			return
+		}
+		sc.listingCache = cache
+		sc.listingTTL = ttl
+	}
 }
 
 // newsnabClientPool caches newsnab clients per indexer configuration so the
@@ -71,7 +97,7 @@ func cachedNewsnabClient(cfg newsnab.IndexerConfig, httpClient *http.Client) *ne
 }
 
 // NewSearchCoordinator creates a new search coordinator.
-func NewSearchCoordinator(cfg CoordinatorConfig, httpClient *http.Client) *SearchCoordinator {
+func NewSearchCoordinator(cfg CoordinatorConfig, httpClient *http.Client, opts ...SearchOption) *SearchCoordinator {
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 10 * time.Second}
 	}
@@ -88,13 +114,17 @@ func NewSearchCoordinator(cfg CoordinatorConfig, httpClient *http.Client) *Searc
 		}
 	}
 
-	return &SearchCoordinator{
+	sc := &SearchCoordinator{
 		prowlarrClient: prowlarrClient,
 		newsnabClients: newsnabClients,
 		uaManager:      GetUserAgentManager(),
 		config:         cfg,
 		httpClient:     httpClient,
 	}
+	for _, opt := range opts {
+		opt(sc)
+	}
+	return sc
 }
 
 // SearchInspectResult contains evaluation diagnostics for all releases found during an indexer query.
@@ -103,10 +133,24 @@ type SearchInspectResult struct {
 	ActiveResults    int             `json:"active_results"`
 	DiscardedResults int             `json:"discarded_results"`
 	Releases         []ScoredRelease `json:"releases"`
+
+	// providerFailures counts provider queries that failed while building this
+	// listing. It is not serialized: Search uses it to keep an incomplete
+	// listing out of the cache.
+	providerFailures int
 }
 
 // Search executes concurrent queries across all enabled providers, deduplicates and ranks results.
 func (sc *SearchCoordinator) Search(ctx context.Context, params SearchParams) ([]ScoredRelease, error) {
+	cacheKey := sc.listingCacheKey(params)
+	if cacheKey != "" {
+		if cached, ok := sc.listingCache.Get(cacheKey, sc.listingTTL); ok {
+			slog.DebugContext(ctx, "Stremio search served from listing cache",
+				"type", params.Type, "imdb_id", params.IMDBID, "season", params.Season, "episode", params.Episode)
+			return cached, nil
+		}
+	}
+
 	inspect, err := sc.SearchInspect(ctx, params)
 	if err != nil {
 		return nil, err
@@ -119,7 +163,29 @@ func (sc *SearchCoordinator) Search(ctx context.Context, params SearchParams) ([
 			active = append(active, rel)
 		}
 	}
+
+	// Cache only a complete, non-empty listing. An empty result stays uncached
+	// so a transient "no releases" answer is retried on the next request, and a
+	// listing built while any provider query failed is incomplete: caching it
+	// would pin a degraded answer for the whole TTL even after the provider
+	// recovers.
+	if cacheKey != "" && len(active) > 0 && inspect.providerFailures == 0 {
+		sc.listingCache.Put(cacheKey, active)
+	}
 	return active, nil
+}
+
+// listingCacheKey identifies a listing by everything that can change its
+// results: the provider configuration and the content being searched. The
+// request timeout is excluded so the same content shares one entry across
+// callers. Returns "" when caching is disabled.
+func (sc *SearchCoordinator) listingCacheKey(params SearchParams) string {
+	if sc.listingCache == nil || sc.listingTTL <= 0 {
+		return ""
+	}
+	params.TimeoutMS = 0
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%#v\x00%#v", sc.config, params)))
+	return fmt.Sprintf("%x", sum)
 }
 
 // searchQuery is one indexer query dispatched during a search fan-out. Each
@@ -134,14 +200,24 @@ type searchQuery struct {
 	run func(context.Context) ([]SearchResult, error)
 }
 
+// searchBatch is the merged outcome of one fan-out of indexer queries: the
+// results, how many queries ran, and how many failed.
+type searchBatch struct {
+	results  []SearchResult
+	queries  int
+	failures int
+	errs     []error
+}
+
 // runSearchQueries dispatches every query concurrently and returns the merged
 // results. A query that fails is logged and contributes nothing; one bad
-// indexer never fails the whole search.
-func runSearchQueries(ctx context.Context, queries []searchQuery) []SearchResult {
+// indexer never fails the whole search on its own, but the failure is counted
+// so the caller can tell "no releases" from "the search did not complete".
+func runSearchQueries(ctx context.Context, queries []searchQuery) searchBatch {
 	var (
-		wg         sync.WaitGroup
-		mu         sync.Mutex
-		aggregated []SearchResult
+		wg    sync.WaitGroup
+		mu    sync.Mutex
+		batch = searchBatch{queries: len(queries)}
 	)
 
 	for _, q := range queries {
@@ -153,6 +229,10 @@ func runSearchQueries(ctx context.Context, queries []searchQuery) []SearchResult
 			if err != nil {
 				slog.WarnContext(ctx, "Indexer search failed",
 					"query", q.label, "indexer", q.indexer, "error", err)
+				mu.Lock()
+				batch.failures++
+				batch.errs = append(batch.errs, err)
+				mu.Unlock()
 				return
 			}
 			slog.DebugContext(ctx, "Indexer search returned results",
@@ -161,13 +241,13 @@ func runSearchQueries(ctx context.Context, queries []searchQuery) []SearchResult
 				return
 			}
 			mu.Lock()
-			aggregated = append(aggregated, res...)
+			batch.results = append(batch.results, res...)
 			mu.Unlock()
 		}()
 	}
 
 	wg.Wait()
-	return aggregated
+	return batch
 }
 
 // newsnabMovieCategories are the Newznab movie categories queried when falling
@@ -360,11 +440,11 @@ func (sc *SearchCoordinator) SearchInspect(ctx context.Context, params SearchPar
 	}
 
 	aggregated := runSearchQueries(searchCtx, sc.idQueries(params, provider, userAgent))
-	tagProwlarrProvenance(aggregated, true)
+	tagProwlarrProvenance(aggregated.results, true)
 
 	// Check if ID search yielded any active (non-excluded) results
 	hasActiveIDResults := false
-	for _, rel := range dedupeResults(aggregated) {
+	for _, rel := range dedupeResults(aggregated.results) {
 		eval := EvaluateRelease(rel.Title, &sc.config.Scoring)
 		if !eval.Excluded && mediaMismatchReason(rel, params) == "" {
 			hasActiveIDResults = true
@@ -376,13 +456,16 @@ func (sc *SearchCoordinator) SearchInspect(ctx context.Context, params SearchPar
 		if titleQueries := sc.titleQueries(params, provider, userAgent); len(titleQueries) > 0 {
 			slog.DebugContext(searchCtx, "ID search returned no valid matching results, falling back to title search",
 				"title", params.Title)
-			titleResults := runSearchQueries(searchCtx, titleQueries)
-			tagProwlarrProvenance(titleResults, false)
-			aggregated = append(aggregated, titleResults...)
+			titleBatch := runSearchQueries(searchCtx, titleQueries)
+			tagProwlarrProvenance(titleBatch.results, false)
+			aggregated.results = append(aggregated.results, titleBatch.results...)
+			aggregated.queries += titleBatch.queries
+			aggregated.failures += titleBatch.failures
+			aggregated.errs = append(aggregated.errs, titleBatch.errs...)
 		}
 	}
 
-	uniqueResults := dedupeResults(aggregated)
+	uniqueResults := dedupeResults(aggregated.results)
 
 	activeList := make([]ScoredRelease, 0, len(uniqueResults))
 	discardedList := make([]ScoredRelease, 0, len(uniqueResults))
@@ -409,6 +492,15 @@ func (sc *SearchCoordinator) SearchInspect(ctx context.Context, params SearchPar
 		}
 	}
 
+	// The listing is empty and most provider queries failed, so the search
+	// cannot claim there are no releases: the failed providers may have had the
+	// only matching ones. Other providers' results that were filtered out do
+	// not make the answer complete.
+	if len(activeList) == 0 && searchFailureIsInformative(aggregated.failures, aggregated.queries) {
+		return nil, fmt.Errorf("%w: %d of %d provider queries failed: %w",
+			ErrIndexerSearchUnavailable, aggregated.failures, aggregated.queries, errors.Join(aggregated.errs...))
+	}
+
 	sortByScoreDesc(activeList)
 	sortByDateDesc(discardedList)
 
@@ -419,7 +511,24 @@ func (sc *SearchCoordinator) SearchInspect(ctx context.Context, params SearchPar
 		ActiveResults:    len(activeList),
 		DiscardedResults: len(discardedList),
 		Releases:         allEvaluated,
+		providerFailures: aggregated.failures,
 	}, nil
+}
+
+// searchFailureIsInformative reports whether an empty listing should be
+// reported as unavailable rather than as "no releases".
+//
+// A failure is only informative when a strict majority of the provider queries
+// failed: the answers from the remaining minority cannot establish that no
+// release exists. Requiring every query to fail was rejected because a
+// majority outage with one surviving provider that answers with zero rows is
+// exactly when the missing providers most likely held the only matches.
+//
+// The threshold must not be "any failure": one dead indexer out of several
+// would turn every genuinely empty title into a persistent 503 (failures and
+// empties are never cached, so every retry would fail again).
+func searchFailureIsInformative(failures, queries int) bool {
+	return queries > 0 && failures*2 > queries
 }
 
 // toSearchResults adapts a provider-specific result slice (and its error) into

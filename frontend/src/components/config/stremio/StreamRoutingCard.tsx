@@ -18,6 +18,7 @@ export function StreamRoutingCard({
 	const skipSearchWhenCached = config.skip_search_when_cached ?? false;
 	const fallbackTimeout = config.fallback_timeout_ms ?? 3500;
 	const nzbTtlHours = config.nzb_ttl_hours ?? 24;
+	const searchCacheTtl = config.search_cache_ttl_seconds ?? 120;
 	const grabCacheHours = config.nzb_grab_cache_hours ?? 24;
 	const failedTtlHours = config.failed_release_ttl_hours ?? 24;
 	const maxFallbacks = config.max_fallback_releases ?? 2;
@@ -198,6 +199,31 @@ export function StreamRoutingCard({
 						</div>
 						<p className="label whitespace-normal text-[11px] text-base-content/50">
 							Duration to retain parsed NZB streams. 0 = keep forever.
+						</p>
+					</fieldset>
+
+					<fieldset className="fieldset min-w-0">
+						<legend className="fieldset-legend font-semibold text-xs">Search Cache TTL</legend>
+						<div className="relative">
+							<input
+								type="number"
+								className="input input-bordered w-full min-w-0 text-xs"
+								min={0}
+								value={searchCacheTtl}
+								disabled={isReadOnly}
+								onChange={(e) =>
+									onChange({
+										search_cache_ttl_seconds: Math.max(0, Number(e.target.value) || 0),
+									})
+								}
+							/>
+							<span className="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3 text-base-content/40 text-xs">
+								Seconds
+							</span>
+						</div>
+						<p className="label whitespace-normal text-[11px] text-base-content/50">
+							Reuse a successful indexer listing for the same movie or episode. Failures and empty
+							results are never cached. 0 = no cache.
 						</p>
 					</fieldset>
 
