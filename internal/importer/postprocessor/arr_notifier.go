@@ -27,8 +27,14 @@ func (c *Coordinator) notifyARRWith(ctx context.Context, arrsService *arrs.Servi
 	}
 
 	// When a forced target path is set, scan that path directly (no category required).
+	// The file is new, so it may be in no library yet: the import's category,
+	// when set, picks the instance in a root folder shared by several.
 	if item.TargetPath != nil && *item.TargetPath != "" {
-		if err := arrsService.TriggerScanForFile(ctx, *item.TargetPath); err != nil {
+		category := ""
+		if item.Category != nil {
+			category = *item.Category
+		}
+		if err := arrsService.TriggerScanForImport(ctx, *item.TargetPath, category); err != nil {
 			c.log.WarnContext(ctx, "Failed to trigger ARR scan for target path",
 				"path", *item.TargetPath, "error", err)
 		}
@@ -88,7 +94,7 @@ func (c *Coordinator) notifyARRWith(ctx context.Context, arrsService *arrs.Servi
 	pathForARR := filepath.Join(pathParts...)
 	pathForARR = filepath.ToSlash(filepath.Clean(pathForARR))
 
-	if err := arrsService.TriggerScanForFile(ctx, pathForARR); err != nil {
+	if err := arrsService.TriggerScanForImport(ctx, pathForARR, category); err != nil {
 		// Fallback: broadcast to all instances of the type
 		c.log.DebugContext(ctx, "Could not find specific ARR instance for file, broadcasting scan",
 			"path", pathForARR, "error", err)

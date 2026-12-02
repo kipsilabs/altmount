@@ -301,6 +301,13 @@ func (s *Service) TriggerScanForFile(ctx context.Context, filePath string) error
 	return s.scanner.TriggerScanForFile(ctx, filePath)
 }
 
+// TriggerScanForImport is TriggerScanForFile for a new import: in a root folder
+// shared by several instances it uses the import's category instead of
+// requiring the file to be in a library already.
+func (s *Service) TriggerScanForImport(ctx context.Context, filePath, category string) error {
+	return s.scanner.TriggerScanForImport(ctx, filePath, category)
+}
+
 // TriggerDownloadScan triggers the "Check For Finished Downloads" task in ARR instances
 func (s *Service) TriggerDownloadScan(ctx context.Context, instanceType string) {
 	s.scanner.TriggerDownloadScan(ctx, instanceType)
