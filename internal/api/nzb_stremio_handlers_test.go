@@ -9,11 +9,11 @@ import (
 	"testing"
 
 	"github.com/gofiber/fiber/v2"
+	"github.com/javi11/nzbparser"
 	"github.com/kipsilabs/altmount/internal/database"
 	"github.com/kipsilabs/altmount/internal/importer/parser/fileinfo"
 	"github.com/kipsilabs/altmount/internal/metadata"
 	"github.com/kipsilabs/altmount/internal/testsupport/nzbbuild"
-	"github.com/javi11/nzbparser"
 	"github.com/stretchr/testify/require"
 	"github.com/valyala/fasthttp"
 )
@@ -81,6 +81,29 @@ func TestBuildStremioStreamsFiltersSeasonPackByEpisodeSelector(t *testing.T) {
 	require.Equal(t, "Show.S01E02.mkv", streams[0].Title)
 }
 
+func TestBuildStremioStreamsHandlesCompactEpisodePack(t *testing.T) {
+	const episode = "The.Wire.S0407.1080p.BluRay.DD5.1.x264-CtrlHD.mkv"
+	server, item := newStremioStreamsTestServer(t, []string{
+		"The.Wire.S0401.1080p.BluRay.DD5.1.x264-CtrlHD.mkv",
+		episode,
+		"The.Wire.S04071.1080p.BluRay.DD5.1.x264-CtrlHD.mkv",
+	})
+	const release = "The.Wire.S04.1080p.BluRay.DD5.1.x264-CtrlHD"
+
+	t.Run("with selector", func(t *testing.T) {
+		selector := &stremioEpisodeSelector{Season: 4, Episode: 7}
+		streams, err := server.buildStremioStreams(context.Background(), item, "https://alt.example", "download-key", release, selector)
+		require.NoError(t, err)
+		require.Len(t, streams, 1)
+		require.Equal(t, episode, streams[0].Name)
+	})
+	t.Run("without selector", func(t *testing.T) {
+		streams, err := server.buildStremioStreams(context.Background(), item, "https://alt.example", "download-key", release, nil)
+		require.ErrorIs(t, err, errStremioEpisodeAmbiguous)
+		require.Nil(t, streams)
+	})
+}
+
 func TestBuildStremioStreamsFindsMediaFilesInNestedSeasonPackDirectories(t *testing.T) {
 	server, item := newStremioStreamsTestServer(t, []string{
 		"Season 01/Show.S01E01.mkv",
@@ -99,15 +122,16 @@ func TestBuildStremioStreamsFindsMediaFilesInNestedSeasonPackDirectories(t *test
 }
 
 func TestBuildStremioStreamsReturnsEmptySliceWhenSelectorDoesNotMatch(t *testing.T) {
-	server, item := newStremioStreamsTestServer(t, []string{
-		"Show.S01E01.mkv",
-	})
-
-	selector := &stremioEpisodeSelector{Season: 1, Episode: 2}
-	streams, err := server.buildStremioStreams(context.Background(), item, "https://alt.example", "download-key", "Release.Name", selector)
-	require.NoError(t, err)
-	require.NotNil(t, streams)
-	require.Empty(t, streams)
+	for _, filename := range []string{"Show.S01E01.mkv", "Show.S0101.mkv"} {
+		t.Run(filename, func(t *testing.T) {
+			server, item := newStremioStreamsTestServer(t, []string{filename})
+			selector := &stremioEpisodeSelector{Season: 1, Episode: 2}
+			streams, err := server.buildStremioStreams(context.Background(), item, "https://alt.example", "download-key", "Release.Name", selector)
+			require.NoError(t, err)
+			require.NotNil(t, streams)
+			require.Empty(t, streams)
+		})
+	}
 }
 
 func TestStremioEpisodeSelectorMatchesCommonEpisodeFilenameForms(t *testing.T) {
@@ -119,6 +143,20 @@ func TestStremioEpisodeSelectorMatchesCommonEpisodeFilenameForms(t *testing.T) {
 	require.True(t, selector.matches("Show.S01E01E02.mkv"))
 	require.False(t, selector.matches("Show.S01E01.mkv"))
 	require.False(t, selector.matches("Show.S02E02.mkv"))
+}
+
+func TestStremioEpisodeSelectorMatchesCompactEpisodeMarkers(t *testing.T) {
+	selector := &stremioEpisodeSelector{Season: 4, Episode: 7}
+	require.True(t, selector.matches("Show.S04E07.mkv"))
+	require.True(t, selector.matches("Show_s0407_1080p.mkv"))
+	require.True(t, (&stremioEpisodeSelector{Season: 4, Episode: 71}).matches("Show.S04071.mkv"))
+	require.False(t, selector.matches("Show.S04071.mkv"))
+	require.False(t, selector.matches("Show.S040700.mkv"))
+	require.False(t, selector.matches("Show.xS0407.mkv"))
+	require.False(t, selector.matches("Show.S0407x.mkv"))
+	require.False(t, selector.matches("Show.S0407.S04E08.mkv"))
+	require.False(t, selector.matches("Show.S0407.4x08.mkv"))
+	require.False(t, selector.matches("Season 04/Show.S0408.Episode.07.mkv"))
 }
 
 // TestStremioEpisodeSelectorMatchesSeasonInDirectoryAndSpelledForms covers the

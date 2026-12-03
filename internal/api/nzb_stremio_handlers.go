@@ -44,12 +44,13 @@ var mediaExtensions = map[string]bool{
 }
 
 var (
-	stremioSeasonEpisodePattern = regexp.MustCompile(`(?i)s0*(\d{1,2})((?:[ ._-]*e0*\d{1,3})+)`)
-	stremioEpisodeOnlyPattern   = regexp.MustCompile(`(?i)e0*(\d{1,3})`)
-	stremioXEpisodePattern      = regexp.MustCompile(`(?i)(?:^|[^0-9])0*(\d{1,2})x0*(\d{1,3})(?:[^0-9]|$)`)
+	stremioSeasonEpisodePattern  = regexp.MustCompile(`(?i)s0*(\d{1,2})((?:[ ._-]*e0*\d{1,3})+)`)
+	stremioEpisodeOnlyPattern    = regexp.MustCompile(`(?i)e0*(\d{1,3})`)
+	stremioXEpisodePattern       = regexp.MustCompile(`(?i)(?:^|[^0-9])0*(\d{1,2})x0*(\d{1,3})(?:[^0-9]|$)`)
+	stremioCompactEpisodePattern = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])s(\d{2})(\d{2,3})(?:[^a-z0-9]|$)`)
 	// Looser, boundary-anchored season/episode markers used only as a fallback
 	// when a filename (including its parent directory) carries no explicit
-	// combined SxxExx / NxNN token — e.g. "Season 01/Show E05.mkv".
+	// combined token, e.g. "Season 01/Show E05.mkv".
 	stremioSeasonContextPattern  = regexp.MustCompile(`(?i)\b(?:season|series|s)[ ._-]*0*(\d{1,2})`)
 	stremioEpisodeContextPattern = regexp.MustCompile(`(?i)\b(?:episode|ep|e)[ ._-]*0*(\d{1,3})`)
 )
@@ -705,8 +706,7 @@ func positiveIntFormOrQuery(c *fiber.Ctx, key string) (int, bool) {
 }
 
 // parseEpisodeFromName extracts a (season, episode) pair from an explicit
-// combined marker (SxxExx or NxNN) in name. It returns ok=false when the name
-// carries no such marker.
+// combined marker (SxxExx, NxNN, or compact S0407) in name.
 func parseEpisodeFromName(name string) (season, episode int, ok bool) {
 	if m := stremioSeasonEpisodePattern.FindStringSubmatch(name); m != nil {
 		s, err := strconv.Atoi(m[1])
@@ -725,7 +725,17 @@ func parseEpisodeFromName(name string) (season, episode int, ok bool) {
 			return s, e, true
 		}
 	}
-	return 0, 0, false
+	return parseCompactEpisodeMarker(name)
+}
+
+func parseCompactEpisodeMarker(name string) (season, episode int, ok bool) {
+	match := stremioCompactEpisodePattern.FindStringSubmatch(name)
+	if match == nil {
+		return 0, 0, false
+	}
+	season, seasonErr := strconv.Atoi(match[1])
+	episode, episodeErr := strconv.Atoi(match[2])
+	return season, episode, seasonErr == nil && episodeErr == nil
 }
 
 // countDistinctEpisodes returns how many of the given media files parse to a
@@ -772,10 +782,13 @@ func (s *stremioEpisodeSelector) matches(filename string) bool {
 		}
 	}
 
-	// If the name carried an explicit combined marker, trust only that — never
-	// fall back to looser matching (which could treat S02E05 as S01E05).
+	// Prefer conventional combined markers over compact and contextual markers.
 	if hasExplicitMarker {
 		return false
+	}
+
+	if season, episode, ok := parseCompactEpisodeMarker(filename); ok {
+		return season == s.Season && episode == s.Episode
 	}
 
 	// Fallback: the season is established by a separate token (often the parent
@@ -823,5 +836,6 @@ func (s *stremioEpisodeSelector) hasConflictingMarker(filename string) bool {
 			return true
 		}
 	}
-	return false
+	season, episode, ok := parseCompactEpisodeMarker(filename)
+	return ok && (season != s.Season || episode != s.Episode)
 }
