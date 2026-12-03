@@ -512,28 +512,88 @@ func sidecarMissResults(files []validation.FastFailFile, missingIDs []string, pa
 	return results
 }
 
-// probeMissesArchive reports whether any article the release probe found
-// missing belongs to an archive-set member (a RAR or split volume), the
-// damage PAR2 repair can rebuild.
-func probeMissesArchive(files []validation.FastFailFile, missingIDs []string) bool {
+// probeMissesOnlyArchives reports whether every article the release probe
+// found missing outside the sidecars belongs to an archive-set member (a RAR
+// or split volume), the damage PAR2 repair can rebuild, and at least one does.
+// A miss in a standalone file (an episode, a sample) is not repairable that
+// way, so it keeps the release from waiting for repair.
+func probeMissesOnlyArchives(files []validation.FastFailFile, missingIDs []string) bool {
 	missing := make(map[string]struct{}, len(missingIDs))
 	for _, id := range missingIDs {
 		missing[id] = struct{}{}
 	}
+	archiveMiss := false
 	for _, f := range files {
-		if f.GroupKey == "" {
+		if isSidecarFile(f.Filename) {
 			continue
 		}
 		for _, seg := range f.Segments {
 			if seg == nil {
 				continue
 			}
-			if _, gone := missing[seg.Id]; gone {
-				return true
+			if _, gone := missing[seg.Id]; !gone {
+				continue
 			}
+			if f.GroupKey == "" {
+				return false
+			}
+			archiveMiss = true
 		}
 	}
-	return false
+	return archiveMiss
+}
+
+// withProbeMisses folds the articles the release probe confirmed missing into
+// the per-file sweep's results. The sweep samples each file on its own, so at
+// a low sample percentage it can skip the very article the probe found gone
+// (a volume under 100 segments gets only its first and last checked) and
+// report the file whole. A file holding a confirmed miss is broken, and like
+// the sweep's own misses it dooms the rest of its archive set.
+func withProbeMisses(files []validation.FastFailFile, results []validation.FastFailFileResult, missingIDs []string) {
+	if len(missingIDs) == 0 {
+		return
+	}
+	missing := make(map[string]struct{}, len(missingIDs))
+	for _, id := range missingIDs {
+		missing[id] = struct{}{}
+	}
+	brokenSets := make(map[string]struct{})
+	for i, f := range files {
+		if i >= len(results) {
+			break
+		}
+		known := make(map[string]struct{}, len(results[i].MissingSegmentIDs))
+		for _, id := range results[i].MissingSegmentIDs {
+			known[id] = struct{}{}
+		}
+		for _, seg := range f.Segments {
+			if seg == nil {
+				continue
+			}
+			if _, gone := missing[seg.Id]; !gone {
+				continue
+			}
+			results[i].Broken = true
+			if _, dup := known[seg.Id]; !dup {
+				known[seg.Id] = struct{}{}
+				results[i].MissingSegmentIDs = append(results[i].MissingSegmentIDs, seg.Id)
+			}
+		}
+		if results[i].Broken && f.GroupKey != "" {
+			brokenSets[f.GroupKey] = struct{}{}
+		}
+	}
+	if len(brokenSets) == 0 {
+		return
+	}
+	for i, f := range files {
+		if i >= len(results) || f.GroupKey == "" {
+			continue
+		}
+		if _, broken := brokenSets[f.GroupKey]; broken {
+			results[i].Broken = true
+		}
+	}
 }
 
 // nzbHasPar2 reports whether the NZB carries any PAR2 file.
@@ -700,11 +760,12 @@ func (proc *Processor) preParseFastFail(ctx context.Context, n *nzbparser.Nzb, c
 		// sweep at the full percentage) can take minutes on a taken-down
 		// release while the client that queued it (an addon waiting to stream)
 		// gives up; failing now lets it move on to its next release.
-		// Sidecar-only misses were settled above. A miss in an archive set
-		// that PAR2 can rebuild is left to the sweep, which defers the import
-		// for repair.
-		failNow := failFast && !(repairOnImport(cfg, category, downloadID) && nzbHasPar2(n.Files) &&
-			probeMissesArchive(fastFailFiles, verdict.MissingIDs))
+		// Sidecar-only misses were settled above. When every other miss is
+		// in an archive set that PAR2 can rebuild, the sweep takes over and
+		// defers the import for repair; one miss outside an archive set
+		// cannot be repaired that way, so it still fails the release now.
+		failNow := failFast && (!repairOnImport(cfg, category, downloadID) || !nzbHasPar2(n.Files) ||
+			!probeMissesOnlyArchives(fastFailFiles, verdict.MissingIDs))
 
 		if stremioAbort || failNow {
 			reason := "import.fail_fast_on_missing_articles"
@@ -756,6 +817,9 @@ func (proc *Processor) preParseFastFail(ctx context.Context, n *nzbparser.Nzb, c
 		if err != nil {
 			return nil, nil, nil, err
 		}
+		// The probe's misses are confirmed: keep them even where the
+		// sweep's own sample did not reach them.
+		withProbeMisses(fastFailFiles, results, verdict.MissingIDs)
 	}
 
 	brokenIdx := make(map[int]struct{})

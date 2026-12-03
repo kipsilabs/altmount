@@ -316,3 +316,66 @@ func TestRecheckBudgetUsesWhatIsLeft(t *testing.T) {
 		}
 	}
 }
+
+// par2RepairConfig is failFastConfig with PAR2 repair on import enabled.
+func par2RepairConfig() *config.Config {
+	cfg := failFastConfig()
+	on := true
+	cfg.Par2Repair.Enabled = &on
+	cfg.Par2Repair.RepairOnImport = &on
+	return cfg
+}
+
+// At a low sample the per-file sweep checks only a volume's first and last
+// articles. When the release probe confirmed a miss in between, the sweep must
+// still see it, so the damaged set defers for PAR2 repair instead of importing
+// as if whole.
+func TestImportFailFastKeepsProbeMissThroughLowSampleSweep(t *testing.T) {
+	client := fakepool.New()
+	const segCount = 50
+	segs := make(nzbparser.NzbSegments, segCount)
+	for i := range segs {
+		segs[i] = nzbparser.NzbSegment{Bytes: 100, Number: i + 1, ID: fmt.Sprintf("rar1-seg-%d", i)}
+	}
+	missingID := segs[1].ID
+	client.SetBehavior(missingID, fakepool.SegmentBehavior{Err: nntppool.ErrArticleNotFound})
+	n := &nzbparser.Nzb{Files: nzbparser.NzbFiles{
+		{Filename: "Movie.2010.part01.rar", Subject: "Movie.2010.part01.rar", Segments: segs},
+		{Filename: "Movie.2010.part02.rar", Subject: "Movie.2010.part02.rar",
+			Segments: nzbparser.NzbSegments{{Bytes: 100, Number: 1, ID: "rar2-ok"}}},
+		{Filename: "Movie.2010.par2", Subject: "Movie.2010.par2",
+			Segments: nzbparser.NzbSegments{{Bytes: 100, Number: 1, ID: "par2-segment"}}},
+	}}
+	cfg := par2RepairConfig()
+	cfg.Import.SegmentSamplePercentage = 1
+	firstProbeReturns(t, validation.ProbeVerdict{Missing: true, MissingIDs: []string{missingID}})
+
+	_, _, _, err := failFastProc(client).preParseFastFail(context.Background(), n, cfg, 1, nil, nil)
+	var deferred *DeferredRepairError
+	if !errors.As(err, &deferred) {
+		t.Fatalf("err = %v, want DeferredRepairError: the probe confirmed a miss the sweep did not sample", err)
+	}
+	if deferred.FirstMissingSegmentID != missingID {
+		t.Fatalf("FirstMissingSegmentID = %q, want %q", deferred.FirstMissingSegmentID, missingID)
+	}
+}
+
+// One probe finds a miss in a RAR volume and one in a standalone episode. PAR2
+// can rebuild only the archive, so the episode's miss still fails the release
+// at once instead of waiting for repair.
+func TestImportFailFastFailsWhenAMissIsOutsideTheArchive(t *testing.T) {
+	client := fakepool.New()
+	n := repairableArchiveNzb(client)
+	client.SetBehavior("episode-missing", fakepool.SegmentBehavior{Err: nntppool.ErrArticleNotFound})
+	n.Files = append(n.Files, nzbparser.NzbFile{
+		Filename: "Show.S01E02.mkv",
+		Subject:  "Show.S01E02.mkv",
+		Segments: nzbparser.NzbSegments{{Bytes: 100, Number: 1, ID: "episode-missing"}},
+	})
+	firstProbeReturns(t, validation.ProbeVerdict{Missing: true, MissingIDs: []string{"rar2-missing", "episode-missing"}})
+
+	_, _, _, err := failFastProc(client).preParseFastFail(context.Background(), n, par2RepairConfig(), 1, nil, nil)
+	if !errors.Is(err, multifile.ErrNoFilesProcessed) {
+		t.Fatalf("err = %v, want ErrNoFilesProcessed: the episode's miss is not repairable by PAR2", err)
+	}
+}
