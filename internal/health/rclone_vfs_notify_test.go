@@ -159,3 +159,53 @@ func TestHealthChecker_NotifyRcloneVFSDirsForget_Deduplication(t *testing.T) {
 	assert.Equal(t, []string{"movies/DirA", "movies/DirB", "/"}, mockRclone.forgetCalls[0].Dirs)
 	assert.Empty(t, mockRclone.refreshCalls)
 }
+
+func TestHealthChecker_notifyRcloneVFS_HealthyForgetsWithoutRefresh(t *testing.T) {
+	mockRclone := &mockRcloneClient{}
+	cfg := &config.Config{
+		MountType: config.MountTypeRClone,
+		RClone:    config.RCloneConfig{VFSName: "altmount_vfs"},
+	}
+	checker := &HealthChecker{
+		rcloneClient: mockRclone,
+		configGetter: func() *config.Config { return cfg },
+	}
+
+	checker.notifyRcloneVFS("tv/Show.S01/ep.mkv", HealthEvent{Type: EventTypeFileHealthy})
+
+	require.Eventually(t, func() bool {
+		mockRclone.mu.Lock()
+		defer mockRclone.mu.Unlock()
+		return len(mockRclone.forgetCalls) == 1
+	}, 2*time.Second, 20*time.Millisecond)
+
+	mockRclone.mu.Lock()
+	defer mockRclone.mu.Unlock()
+	assert.Equal(t, []string{"tv/Show.S01"}, mockRclone.forgetCalls[0].Dirs)
+	assert.Empty(t, mockRclone.refreshCalls, "healthy must not issue vfs/refresh")
+}
+
+func TestHealthChecker_notifyRcloneVFS_CorruptedStillRefreshes(t *testing.T) {
+	mockRclone := &mockRcloneClient{}
+	cfg := &config.Config{
+		MountType: config.MountTypeRClone,
+		RClone:    config.RCloneConfig{VFSName: "altmount_vfs"},
+	}
+	checker := &HealthChecker{
+		rcloneClient: mockRclone,
+		configGetter: func() *config.Config { return cfg },
+	}
+
+	checker.notifyRcloneVFS("tv/Show.S01/ep.mkv", HealthEvent{Type: EventTypeFileCorrupted})
+
+	require.Eventually(t, func() bool {
+		mockRclone.mu.Lock()
+		defer mockRclone.mu.Unlock()
+		return len(mockRclone.refreshCalls) == 1
+	}, 2*time.Second, 20*time.Millisecond)
+
+	mockRclone.mu.Lock()
+	defer mockRclone.mu.Unlock()
+	assert.Equal(t, []string{"tv/Show.S01"}, mockRclone.refreshCalls[0].Dirs)
+	assert.Empty(t, mockRclone.forgetCalls)
+}
