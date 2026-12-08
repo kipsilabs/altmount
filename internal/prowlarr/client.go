@@ -249,30 +249,27 @@ func InferLanguage(title string) string {
 }
 
 // CarriesOriginalAudio reports whether a release has the film's own audio:
-// it names no language (release names tag dubs, not the original audio), or
-// it is a multi/dual-audio release.
+// no language tag, a multi/dual-audio release, or an original-audio release
+// with subtitles. An explicit dub language (including VFF/VFQ) does not.
 func CarriesOriginalAudio(title string) bool {
-	switch InferLanguage(title) {
-	case "", "Multi", "Dual Audio", "Dual":
-		return true
-	}
-	return false
+	return InferLanguageInfo(title).Class != LanguageClassDubbed
 }
 
 // ReleaseMeta holds inferred metadata from a release title.
 type ReleaseMeta struct {
-	Language     string // "Spanish", "French", etc.
-	FlagEmoji    string // "🇪🇸", "🇫🇷", etc. (empty for English/unknown)
-	LangCode     string // "Esp", "Fra", "Deu", etc. (empty if unknown)
-	QualityLabel string // "4K", "FHD", "HD", "SD", or quality string (e.g. "WEB-DL")
-	Resolution   string // "720p", "1080p", "1080i", "2160p", etc.
-	Quality      string // source: "WEB-DL", "BluRay", "HDTV", etc.
-	Codec        string // "x264", "x265", "AV1", etc.
-	Audio        string // codec and channels: "DDP 5.1", "TrueHD Atmos", etc.
-	HDR          string // "DV", "HDR10+", "HDR10", "HLG", "HDR", or ""
-	Group        string // cleaned release group, or ""
-	ParsedTitle  string // PTN-parsed title (e.g. "La película")
-	Year         int    // PTN-parsed year
+	Language     string       // "Spanish", "French", etc.
+	FlagEmoji    string       // "🇪🇸", "🇫🇷", etc. (empty for English/unknown)
+	LangCode     string       // "Esp", "Fra", "Deu", etc. (empty if unknown)
+	QualityLabel string       // "4K", "FHD", "HD", "SD", or quality string (e.g. "WEB-DL")
+	Resolution   string       // "720p", "1080p", "1080i", "2160p", etc.
+	Quality      string       // source: "WEB-DL", "BluRay", "HDTV", etc.
+	Codec        string       // "x264", "x265", "AV1", etc.
+	Audio        string       // codec and channels: "DDP 5.1", "TrueHD Atmos", etc.
+	HDR          string       // "DV", "HDR10+", "HDR10", "HLG", "HDR", or ""
+	Group        string       // cleaned release group, or ""
+	LanguageInfo LanguageInfo // class, audio, subtitle languages and scene tags
+	ParsedTitle  string       // PTN-parsed title (e.g. "La película")
+	Year         int          // PTN-parsed year
 }
 
 var langFlags = map[string]string{
@@ -328,21 +325,20 @@ func resolutionLabel(res string) string {
 func InferReleaseMeta(title string) ReleaseMeta {
 	info := parseTorrentName(title)
 	normalized := normalizeReleaseName(title)
+	language := InferLanguageInfo(title)
 	meta := ReleaseMeta{
-		Language:   inferLanguageTag(title),
-		Resolution: detectResolution(normalized),
-		Quality:    detectSource(normalized),
-		Codec:      detectCodec(normalized),
-		Audio:      detectAudio(normalized),
-		HDR:        detectHDR(normalized),
-		Group:      detectGroup(title, info),
+		Language:     languageDisplayLabel(language),
+		LanguageInfo: language,
+		Resolution:   detectResolution(normalized),
+		Quality:      detectSource(normalized),
+		Codec:        detectCodec(normalized),
+		Audio:        detectAudio(normalized),
+		HDR:          detectHDR(normalized),
+		Group:        detectGroup(title, info),
 	}
 	if info != nil {
 		meta.ParsedTitle = info.Title
 		meta.Year = info.Year
-		if meta.Language == "" {
-			meta.Language = info.Language
-		}
 	}
 	meta.FlagEmoji = langFlags[meta.Language]
 	meta.LangCode = langCodes[meta.Language]
