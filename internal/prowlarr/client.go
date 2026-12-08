@@ -241,39 +241,11 @@ func MatchesExcludeKeywords(title string, excludeKeywords []string) bool {
 	return false
 }
 
-// InferLanguage detects the most likely language from a release title using common scene/group
-// naming conventions. Returns a short label like "Spanish", "French", or "" when not detected.
-// PTN's language support is limited for European releases so we use custom keyword matching here.
+// InferLanguage detects the most likely language from a release title using
+// common scene/group naming conventions. It returns a short label such as
+// "French", "Dual", or "" when no language tag is present.
 func InferLanguage(title string) string {
-	lower := strings.ToLower(title)
-
-	type langRule struct {
-		label    string
-		keywords []string
-	}
-	rules := []langRule{
-		{"Multi", []string{"multi", "multilingual", "multi.lang"}},
-		{"Dual Audio", []string{"dual.audio", "dual audio", "dual-audio"}},
-		{"Dual", []string{".dual.", " dual ", "-dual-"}},
-		{"Spanish", []string{"spanish", ".esp.", " esp ", "-esp-", ".spa.", " spa ", "castellano", "cast.", " cast ", "🇪🇸"}},
-		{"French", []string{"french", ".fre.", " fre ", ".vf.", " vf ", "vostfr", ".fr.", "🇫🇷"}},
-		{"German", []string{"german", ".ger.", " ger ", ".de.", "deutsch", "🇩🇪"}},
-		{"Italian", []string{"italian", ".ita.", " ita ", "🇮🇹"}},
-		{"Portuguese", []string{"portuguese", ".por.", " por ", ".pt.", "pt-br", ".ptbr.", "🇧🇷", "🇵🇹"}},
-		{"Japanese", []string{"japanese", ".jpn.", " jpn ", ".ja.", "🇯🇵"}},
-		{"Korean", []string{"korean", ".kor.", " kor ", ".ko.", "🇰🇷"}},
-		{"Chinese", []string{"chinese", ".chi.", " chi ", ".zh.", "🇨🇳", "🇹🇼"}},
-		{"Russian", []string{"russian", ".rus.", " rus ", ".ru.", "🇷🇺"}},
-		{"English", []string{"english", ".eng.", " eng "}},
-	}
-	for _, r := range rules {
-		for _, kw := range r.keywords {
-			if strings.Contains(lower, kw) {
-				return r.label
-			}
-		}
-	}
-	return ""
+	return inferLanguageTag(title)
 }
 
 // CarriesOriginalAudio reports whether a release has the film's own audio:
@@ -293,10 +265,12 @@ type ReleaseMeta struct {
 	FlagEmoji    string // "🇪🇸", "🇫🇷", etc. (empty for English/unknown)
 	LangCode     string // "Esp", "Fra", "Deu", etc. (empty if unknown)
 	QualityLabel string // "4K", "FHD", "HD", "SD", or quality string (e.g. "WEB-DL")
-	Resolution   string // from PTN: "720p", "1080p", "2160p"
-	Quality      string // from PTN: "WEB-DL", "BluRay", etc.
-	Codec        string // from PTN: "x264", "x265", "HEVC", etc.
-	Audio        string // from PTN: "AAC", "DTS", etc.
+	Resolution   string // "720p", "1080p", "1080i", "2160p", etc.
+	Quality      string // source: "WEB-DL", "BluRay", "HDTV", etc.
+	Codec        string // "x264", "x265", "AV1", etc.
+	Audio        string // codec and channels: "DDP 5.1", "TrueHD Atmos", etc.
+	HDR          string // "DV", "HDR10+", "HDR10", "HLG", "HDR", or ""
+	Group        string // cleaned release group, or ""
 	ParsedTitle  string // PTN-parsed title (e.g. "La película")
 	Year         int    // PTN-parsed year
 }
@@ -337,11 +311,11 @@ func resolutionLabel(res string) string {
 	switch res {
 	case "2160p":
 		return "4K"
-	case "1080p":
+	case "1080p", "1080i":
 		return "FHD"
 	case "720p":
 		return "HD"
-	case "480p", "576p":
+	case "480p", "576p", "360p":
 		return "SD"
 	default:
 		return ""
@@ -349,20 +323,24 @@ func resolutionLabel(res string) string {
 }
 
 // InferReleaseMeta parses a release title and returns detected metadata.
-// Uses PTN for quality/resolution/codec/audio and custom logic for language.
+// PTN supplies the title and year; resolution, source, codec, audio, HDR,
+// group and language come from the token matchers in release_metadata.go.
 func InferReleaseMeta(title string) ReleaseMeta {
 	info := parseTorrentName(title)
+	normalized := normalizeReleaseName(title)
 	meta := ReleaseMeta{
-		Language: InferLanguage(title),
+		Language:   inferLanguageTag(title),
+		Resolution: detectResolution(normalized),
+		Quality:    detectSource(normalized),
+		Codec:      detectCodec(normalized),
+		Audio:      detectAudio(normalized),
+		HDR:        detectHDR(normalized),
+		Group:      detectGroup(title, info),
 	}
 	if info != nil {
-		meta.Resolution = info.Resolution
-		meta.Quality = info.Quality
-		meta.Codec = info.Codec
-		meta.Audio = info.Audio
 		meta.ParsedTitle = info.Title
 		meta.Year = info.Year
-		if meta.Language == "" && info.Language != "" {
+		if meta.Language == "" {
 			meta.Language = info.Language
 		}
 	}
