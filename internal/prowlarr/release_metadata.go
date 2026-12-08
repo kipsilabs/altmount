@@ -39,7 +39,7 @@ var sourcePatterns = []struct {
 	{regexp.MustCompile(`\bweb[ ._-]?dl\b`), "WEB-DL"},
 	{regexp.MustCompile(`\bweb[ ._-]?rip\b`), "WEBRip"},
 	{regexp.MustCompile(`\bweb\b`), "WEB"},
-	{regexp.MustCompile(`\buhd[ ._-]?bluray\b|\bbluray\b`), "BluRay"},
+	{regexp.MustCompile(`\buhd[ ._-]?blu[ ._-]?ray\b|\bblu[ ._-]?ray\b`), "BluRay"},
 	{regexp.MustCompile(`\bbdremux\b`), "BluRay"},
 	{regexp.MustCompile(`\bbdrip\b`), "BDRip"},
 	{regexp.MustCompile(`\bbrrip\b`), "BRRip"},
@@ -49,11 +49,17 @@ var sourcePatterns = []struct {
 	{regexp.MustCompile(`\bhdrip\b`), "HDRip"},
 	{regexp.MustCompile(`\bdvdrip\b`), "DVDRip"},
 	{regexp.MustCompile(`\bdvdscr\b|\bscreener\b|\bscr\b`), "DVDScr"},
+	{regexp.MustCompile(`\bhdscr\b`), "HDSCR"},
+	{regexp.MustCompile(`\b(?:predvdrip|pdvd)\b`), "PreDVDRip"},
+	{regexp.MustCompile(`\bworkprint\b`), "WORKPRINT"},
 	{regexp.MustCompile(`\bdvd\b`), "DVD"},
 	{regexp.MustCompile(`\bhdcam\b`), "HDCAM"},
 	{regexp.MustCompile(`\bcamrip\b|\bcam\b`), "CAM"},
+	{regexp.MustCompile(`\bhdts\b`), "HDTS"},
 	{regexp.MustCompile(`\b(?:hd-?)?ts\b`), "TS"},
 	{regexp.MustCompile(`\btelesync\b`), "TeleSync"},
+	{regexp.MustCompile(`\btelecine\b`), "TeleCine"},
+	{regexp.MustCompile(`\btsrip\b`), "TSRip"},
 	{regexp.MustCompile(`\bhdtc\b`), "HDTC"},
 	{regexp.MustCompile(`\br5\b`), "R5"},
 }
@@ -68,6 +74,8 @@ var codecPatterns = []struct {
 	{regexp.MustCompile(`\bmpeg[ ._-]?2\b`), "MPEG2"},
 	{regexp.MustCompile(`\bvc[ ._-]?1\b`), "VC-1"},
 	{regexp.MustCompile(`\bxvid\b`), "XviD"},
+	{regexp.MustCompile(`\bvp9\b`), "VP9"},
+	{regexp.MustCompile(`\bdivx\b`), "DivX"},
 }
 
 var hdrPatterns = []struct {
@@ -75,10 +83,11 @@ var hdrPatterns = []struct {
 	label string
 }{
 	{regexp.MustCompile(`\b(?:dv|dovi|dolby[ ._-]?vision)\b`), "DV"},
-	{regexp.MustCompile(`\b(?:hdr10\+|hdr10plus)`), "HDR10+"},
+	{regexp.MustCompile(`\b(?:hdr10\+|hdr10plus|hdr10p)`), "HDR10+"},
 	{regexp.MustCompile(`\bhdr10\b`), "HDR10"},
 	{regexp.MustCompile(`\bhlg\b`), "HLG"},
 	{regexp.MustCompile(`\bhdr\b`), "HDR"},
+	{regexp.MustCompile(`\bsdr\b`), "SDR"},
 }
 
 var audioChannelPattern = regexp.MustCompile(`(?:^|[^0-9])([1-7]\.[01]|[1-7]ch)(?:[^0-9]|$)`)
@@ -91,10 +100,13 @@ var audioCodecPatterns = []struct {
 	re    *regexp.Regexp
 	label string
 }{
-	{regexp.MustCompile(`\btruehd(?:[ ._-]?[1-7]\.[01])?\b`), "TrueHD"},
+	{regexp.MustCompile(`\btrue[ .-]?hd(?:[ ._-]?[1-7]\.[01])?\b`), "TrueHD"},
 	{regexp.MustCompile(`\bdts[ ._-]?x(?:[ ._-]?[1-7]\.[01])?\b`), "DTS:X"},
 	{regexp.MustCompile(`\bdts[ ._-]?hd[ ._-]?ma(?:[ ._-]?[1-7]\.[01])?\b`), "DTS-HD MA"},
+	{regexp.MustCompile(`\bdts[ ._-]?hd[ ._-]?(?:hra|hi)(?:[ ._-]?[1-7]\.[01])?\b`), "DTS-HD HRA"},
 	{regexp.MustCompile(`\bdts[ ._-]?hd(?:[ ._-]?[1-7]\.[01])?\b`), "DTS-HD"},
+	{regexp.MustCompile(`\bdts[ ._-]?es(?:[ ._-]?[1-7]\.[01])?\b`), "DTS-ES"},
+	{regexp.MustCompile(`\bxll(?:[ ._-]?[1-7]\.[01])?\b`), "DTS-HD MA"},
 	{regexp.MustCompile(`\b(?:ddp|dd\+|e[ ._-]?ac[ ._-]?3)(?:[ ._-]?[1-7]\.[01])?\b`), "DDP"},
 	{regexp.MustCompile(`\b(?:dd|ac[ ._-]?3)(?:[ ._-]?[1-7]\.[01])?\b`), "DD"},
 	{regexp.MustCompile(`\baac(?:[ ._-]?[1-7]\.[01])?\b`), "AAC"},
@@ -105,7 +117,8 @@ var audioCodecPatterns = []struct {
 	{regexp.MustCompile(`\bdts(?:[ ._-]?[1-7]\.[01])?\b`), "DTS"},
 }
 
-var atmosPattern = regexp.MustCompile(`\batmos\b`)
+var atmosPattern = regexp.MustCompile(`\batmos(?:[ ._-]?[1-7]\.[01])?\b`)
+var ddpaPattern = regexp.MustCompile(`\bddpa(?:[ ._-]?[1-7]\.[01])?\b`)
 
 var leadingBracketGroupPattern = regexp.MustCompile(`^\s*\[([^\]]+)\]`)
 var trailingGroupPattern = regexp.MustCompile(`-\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*$`)
@@ -144,11 +157,12 @@ func detectHDR(text string) string { return firstMatch(hdrPatterns, text) }
 
 func detectAudio(text string) string {
 	codec := firstMatch(audioCodecPatterns, text)
-	if codec == "" {
-		if atmosPattern.MatchString(text) {
-			codec = "Atmos"
-		}
-	} else if atmosPattern.MatchString(text) {
+	switch {
+	case codec == "" && ddpaPattern.MatchString(text):
+		codec = "DDP Atmos"
+	case codec == "" && atmosPattern.MatchString(text):
+		codec = "Atmos"
+	case codec != "" && atmosPattern.MatchString(text):
 		codec += " Atmos"
 	}
 	if codec == "" {
@@ -221,53 +235,4 @@ func cleanGroup(raw string) string {
 		return ""
 	}
 	return group
-}
-
-// inferLanguageTag replaces the old bare substring hunt with token-boundary
-// rules. It fixes .DUAL-GROUP (the old rules only knew .dual. / -dual-),
-// VFQ/VFF alone, and [Multiple Subtitle] being read as a MULTI audio release.
-func inferLanguageTag(title string) string {
-	text := normalizeReleaseName(title)
-	audioText := multiSubtitleSpanPattern.ReplaceAllString(text, " ")
-
-	if multiAudioTagPattern.MatchString(audioText) {
-		return "Multi"
-	}
-	if dualAudioTagPattern.MatchString(audioText) {
-		return "Dual Audio"
-	}
-	if dualTagPattern.MatchString(audioText) {
-		return "Dual"
-	}
-	for _, rule := range languageTagRules {
-		if rule.re.MatchString(audioText) {
-			return rule.label
-		}
-	}
-	return ""
-}
-
-var (
-	// Subtitle spans must not count as an audio MULTI. Both "MULTI.SUBS" and
-	// "[Multiple Subtitle]" are removed before the audio tag test.
-	multiSubtitleSpanPattern = regexp.MustCompile(`(?i)\b(?:multiple[ ._-]?subtitle[s]?|multi[ ._-]?subs?|multisub)\b`)
-	multiAudioTagPattern     = regexp.MustCompile(`(?i)\b(?:multi|multilingual|multi[ ._-]?lang(?:uage)?s?)\b`)
-	dualAudioTagPattern      = regexp.MustCompile(`(?i)\bdual[ ._-]?audio\b`)
-	dualTagPattern           = regexp.MustCompile(`(?i)(?:^|[.\s_-])dual(?:$|[.\s_-])`)
-)
-
-var languageTagRules = []struct {
-	re    *regexp.Regexp
-	label string
-}{
-	{regexp.MustCompile(`(?i)\b(?:spanish|esp|spa|castellano|cast)\b`), "Spanish"},
-	{regexp.MustCompile(`(?i)\b(?:french|francais|français|fre|fra|vf|vff2?|vfi|vfq2?|vf2|true[ ._-]?french|vostfr|vost[ ._-]?fr|sub[ ._-]?french|fr[ ._-]?subs?|fr)\b`), "French"},
-	{regexp.MustCompile(`(?i)\b(?:german|ger|deu|deutsch)\b|(?:^|[.\s_-])de(?:[.\s_-]|$)`), "German"},
-	{regexp.MustCompile(`(?i)\b(?:italian|ita)\b`), "Italian"},
-	{regexp.MustCompile(`(?i)\b(?:portuguese|por|pt-br|ptbr)\b|(?:^|[.\s_-])pt(?:[.\s_-]|$)`), "Portuguese"},
-	{regexp.MustCompile(`(?i)\b(?:japanese|jpn)\b|(?:^|[.\s_-])ja(?:[.\s_-]|$)`), "Japanese"},
-	{regexp.MustCompile(`(?i)\b(?:korean|kor)\b|(?:^|[.\s_-])ko(?:[.\s_-]|$)`), "Korean"},
-	{regexp.MustCompile(`(?i)\b(?:chinese|chi|zho|zh-hans|zh-hant|zh-tw)\b|(?:^|[.\s_-])zh(?:[.\s_-]|$)`), "Chinese"},
-	{regexp.MustCompile(`(?i)\b(?:russian|rus)\b|(?:^|[.\s_-])ru(?:[.\s_-]|$)`), "Russian"},
-	{regexp.MustCompile(`(?i)\b(?:english|eng)\b`), "English"},
 }
