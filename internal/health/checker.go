@@ -759,7 +759,13 @@ func (hc *HealthChecker) notifyVFSDirs(dirs []string, forgetOnly bool) {
 // notifyRcloneVFS notifies rclone VFS about a file status change (async, non-blocking)
 func (hc *HealthChecker) notifyRcloneVFS(filePath string, event HealthEvent) {
 	switch event.Type {
-	case EventTypeFileHealthy, EventTypeFileCorrupted:
+	case EventTypeFileHealthy:
+		// The file already existed, so only its cached listing can be stale.
+		// Forget it and let the next client access re-list, instead of one
+		// synchronous vfs/refresh per file: a backlog of re-checks starts
+		// hundreds of those at once and they hit the 60 s time-out.
+		hc.NotifyRcloneVFSForget(filePath)
+	case EventTypeFileCorrupted:
 		hc.NotifyRcloneVFS(filePath)
 	default:
 		return
