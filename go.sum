@@ -361,8 +361,8 @@ github.com/jackc/puddle/v2 v2.2.2 h1:PR8nw+E/1w0GLuRFSmiioY6UooMp6KJv0/61nB7icHo
 github.com/jackc/puddle/v2 v2.2.2/go.mod h1:vriiEXHvEE654aYKXXjOvZM39qJ0q+azkZFrfEOc3H4=
 github.com/javi11/gopar-turbo v0.4.0 h1:jLDOaKhiO/8MaarLiChI/xzRE79fq92GVSnR1tyKGog=
 github.com/javi11/gopar-turbo v0.4.0/go.mod h1:KvMZffhRYjRiV5FTMb0Z5uWh347yrQx0Q+hcU0m+7BQ=
-github.com/javi11/nntppool/v5 v5.0.0 h1:G1OzwMEXDe9uy9OzJYoZWVCHw0YPRhIfq1naNd3es2g=
-github.com/javi11/nntppool/v5 v5.0.0/go.mod h1:qYVg8lg4FZ43S0V6oH+jFq818zeDOM5wO4oAfoDYMuI=
+github.com/javi11/nntppool/v5 v5.0.2 h1:LN9/C28P/fdnngLF0W09NQE7zFrkFHEWdoBMWbT+YGw=
+github.com/javi11/nntppool/v5 v5.0.2/go.mod h1:qYVg8lg4FZ43S0V6oH+jFq818zeDOM5wO4oAfoDYMuI=
 github.com/javi11/nxg v0.1.0 h1:CTThldYlaVIPIhpkrMw0HcTD0NLrW1uYMoDILjjEOtM=
 github.com/javi11/nxg v0.1.0/go.mod h1:+GvYpp+y1oq+qBOWxFMvfTjtin/0zCeomWfjiPkiu8A=
 github.com/javi11/nzbparser v0.5.5 h1:kMKyX0xNO7bIeIlQvSPGzdWs71MG2Krf+yojOj+FuUc=
