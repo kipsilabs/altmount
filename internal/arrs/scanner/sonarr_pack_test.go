@@ -2,6 +2,10 @@ package scanner
 
 import (
 	"context"
+	"errors"
+	"golift.io/starr"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -250,4 +254,15 @@ func TestScannerExhaustedTargetsStillReconcileCleanupAfterUnmonitor(t *testing.T
 	require.Equal(t, 1, stub.deletes, "cleanup must resume despite no searchable targets")
 	require.Equal(t, 1, stub.failedHistory)
 	require.Empty(t, stub.postedSonarr)
+}
+
+func TestUnresolvedSonarrRepairEpisodes_UnknownIDIs500IsStaleNotTransient(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "Expected query to return 1 rows but returned 0", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	_, err := unresolvedSonarrRepairEpisodes(context.Background(), sonarrClient(t, srv), []int64{10}, 500)
+	require.ErrorIs(t, err, errStaleSonarrIDs)
+	var reqErr *starr.ReqError
+	require.False(t, errors.As(err, &reqErr), "a stale-ID 500 must not look like a transient *arr outage")
 }
