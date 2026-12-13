@@ -328,6 +328,13 @@ func (lsw *LibrarySyncWorker) findFilesToDelete(
 		default:
 		}
 
+		// A repair_triggered record is the durable repair trigger: its .meta was
+		// moved to corrupted_metadata/ on purpose, so it must survive until the
+		// health worker has notified the arr (#1083).
+		if dbRecord.Status == database.HealthStatusRepairTriggered {
+			continue
+		}
+
 		// Check if metadata file exists. Normalize to forward slashes so the
 		// lookup matches the canonical keys built in buildSyncMaps.
 		key := filepath.ToSlash(dbRecord.FilePath)
@@ -338,11 +345,6 @@ func (lsw *LibrarySyncWorker) findFilesToDelete(
 
 		// Check if file is in the official library (only for full sync, not metadata-only)
 		if filesInLibrary != nil {
-			// If repair is triggered, skip file existence check as it might be temporarily missing during repair
-			if dbRecord.Status == database.HealthStatusRepairTriggered {
-				continue
-			}
-
 			if !filesInLibrary[key] {
 				filesToDelete = append(filesToDelete, dbRecord.FilePath)
 			}
