@@ -316,7 +316,10 @@ func ProcessArchive(ctx context.Context, opts ProcessArchiveOptions) error {
 		virtualFilePath = strings.ReplaceAll(virtualFilePath, string(filepath.Separator), "/")
 
 		if existingMeta, err := metadataService.ReadFileMetadata(virtualFilePath); err == nil && existingMeta != nil {
-			if existingMeta.Status == metapb.FileStatus_FILE_STATUS_HEALTHY {
+			// Only the same file counts as already imported: a different size
+			// means another file (e.g. a loose sample) holds this path, and the
+			// archive payload must replace it rather than be skipped.
+			if existingMeta.Status == metapb.FileStatus_FILE_STATUS_HEALTHY && existingMeta.FileSize == rarContent.Size {
 				slog.InfoContext(ctx, "Skipping re-import of healthy RAR-extracted file",
 					"file", baseFilename,
 					"virtual_path", virtualFilePath)

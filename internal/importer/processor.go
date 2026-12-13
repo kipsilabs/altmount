@@ -28,6 +28,7 @@ import (
 	"github.com/kipsilabs/altmount/internal/importer/parser"
 	"github.com/kipsilabs/altmount/internal/importer/parser/fileinfo"
 	"github.com/kipsilabs/altmount/internal/importer/singlefile"
+	"github.com/kipsilabs/altmount/internal/importer/utils"
 	"github.com/kipsilabs/altmount/internal/importer/utils/nzbtrim"
 	"github.com/kipsilabs/altmount/internal/importer/validation"
 	"github.com/kipsilabs/altmount/internal/metadata"
@@ -2124,6 +2125,11 @@ func applyNzbRename(renameToNzbName bool, nzbName string, files []parser.ParsedF
 	}
 	leaf := filepath.Base(files[0].Filename)
 	if !fileinfo.IsProbablyObfuscated(leaf) {
+		return files
+	}
+	// A sample/proof must keep its name: renaming it to the release name hides
+	// it from the sample filter and makes it collide with the real payload.
+	if utils.IsSampleOrProofName(leaf) {
 		return files
 	}
 	originalDir := filepath.Dir(files[0].Filename)

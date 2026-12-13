@@ -529,3 +529,38 @@ func TestValidateSegmentIntegrity(t *testing.T) {
 		require.Contains(t, err.Error(), "corrupted nested source: missing 399 bytes")
 	})
 }
+
+// Regression for #1105: a healthy file already at the payload's virtual path
+// (e.g. a loose sample written earlier in the same import) must not cause the
+// real, differently-sized archive payload to be skipped as "already imported".
+func TestProcessArchiveDoesNotSkipPayloadCollidingWithDifferentFile(t *testing.T) {
+	metaRoot := t.TempDir()
+	svc := metadata.NewMetadataService(metaRoot)
+
+	require.NoError(t, svc.WriteFileMetadata("movies/Release/Release.mkv", &metapb.FileMetadata{
+		FileSize: 100,
+		Status:   metapb.FileStatus_FILE_STATUS_HEALTHY,
+	}))
+
+	proc := &mockRarProcessor{contents: []Content{
+		{InternalPath: "a3f9c1d2e4b5a6f7c8d9e0f1a2b3c4d5.mkv", Filename: "a3f9c1d2e4b5a6f7c8d9e0f1a2b3c4d5.mkv", Size: 5000,
+			Segments: []*metapb.SegmentData{{Id: "seg1", StartOffset: 0, EndOffset: 4999}}},
+	}}
+
+	err := ProcessArchive(context.Background(), ProcessArchiveOptions{
+		VirtualDir:      "movies/Release",
+		ArchiveFiles:    []parser.ParsedFile{{Filename: "release.rar"}},
+		NzbPath:         "movies/Release.nzb",
+		Processor:       proc,
+		MetadataService: svc,
+		RenameToNzbName: true,
+		ExtractedFiles:  []parser.ExtractedFileInfo{{Name: "Release.mkv", Size: 5000}},
+		MaxPrefetch:     1,
+		ReadTimeout:     30 * time.Second,
+	})
+	require.NoError(t, err)
+
+	meta, err := svc.ReadFileMetadata("movies/Release/Release.mkv")
+	require.NoError(t, err)
+	require.Equal(t, int64(5000), meta.FileSize, "archive payload must replace the colliding smaller file")
+}
