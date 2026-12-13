@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"sync"
@@ -179,7 +180,33 @@ func NewAsyncReadBuffer(ctx context.Context, src readAtContexter, bufSize int, f
 // streaming mode are served from the ring buffer; everything else is a direct
 // passthrough to the source while the sequential-run counter decides whether to
 // (re)arm read-ahead.
+//
+// The result never ends short inside the advertised file size without an error:
+// the kernel treats a short FUSE reply as end of file, so a request that spans
+// the fill frontier keeps reading until it is full, and an early io.EOF from
+// the source inside the file is reported as io.ErrUnexpectedEOF.
 func (a *AsyncReadBuffer) ReadAtContext(ctx context.Context, p []byte, off int64) (int, error) {
+	want := len(p)
+	if a.fileSize > 0 && off+int64(want) > a.fileSize {
+		want = int(max(a.fileSize-off, 0))
+	}
+	n, err := a.readOnce(ctx, p, off)
+	for err == nil && n > 0 && n < want {
+		m, e := a.readOnce(ctx, p[n:want], off+int64(n))
+		n += m
+		err = e
+		if m == 0 && err == nil {
+			err = io.ErrNoProgress
+		}
+	}
+	if a.fileSize > 0 && errors.Is(err, io.EOF) && off+int64(n) < a.fileSize {
+		err = io.ErrUnexpectedEOF
+	}
+	return n, err
+}
+
+// readOnce serves at most one buffered window or one direct source read.
+func (a *AsyncReadBuffer) readOnce(ctx context.Context, p []byte, off int64) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
