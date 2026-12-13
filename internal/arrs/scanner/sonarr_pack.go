@@ -2,15 +2,23 @@ package scanner
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
 	"github.com/kipsilabs/altmount/internal/arrs/clients"
 	"github.com/kipsilabs/altmount/internal/arrs/failures"
 	"github.com/kipsilabs/altmount/internal/arrs/model"
+	"golift.io/starr"
 	"golift.io/starr/sonarr"
 )
+
+// errStaleSonarrIDs reports that Sonarr no longer knows the stored episode IDs.
+// Sonarr answers an unknown ID in GET /episode with HTTP 500 rather than 404, so
+// the status alone must not be read as a transient outage.
+var errStaleSonarrIDs = errors.New("sonarr does not recognise the stored episode IDs")
 
 func planSonarrPackRepair(snapshot model.SonarrRepairSnapshot) model.SonarrRepairPlan {
 	var plan model.SonarrRepairPlan
@@ -47,6 +55,10 @@ func planSonarrPackRepair(snapshot model.SonarrRepairSnapshot) model.SonarrRepai
 func unresolvedSonarrRepairEpisodes(ctx context.Context, client clients.SonarrClient, ids []int64, brokenFileID int64, failedDownloadIDs ...string) ([]int64, error) {
 	episodes, err := client.GetSeriesEpisodesContext(ctx, &sonarr.GetEpisode{EpisodeIDs: ids})
 	if err != nil {
+		var reqErr *starr.ReqError
+		if errors.As(err, &reqErr) && reqErr.Code == http.StatusInternalServerError {
+			return nil, fmt.Errorf("refresh Sonarr repair targets: %w (%v)", errStaleSonarrIDs, err)
+		}
 		return nil, fmt.Errorf("refresh Sonarr repair targets: %w", err)
 	}
 	queue, err := client.QueueGroups(ctx)

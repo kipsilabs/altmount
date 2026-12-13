@@ -1224,6 +1224,18 @@ func (m *Manager) triggerRadarrRescanByPath(ctx context.Context, client *radarr.
 
 // triggerSonarrRescanByPath triggers a rescan in Sonarr for the given file path
 func (m *Manager) triggerSonarrRescanByPath(ctx context.Context, client clients.SonarrClient, filePath, relativePath, instanceName string, metadata *model.WebhookMetadata) (resultErr error) {
+	// Stored IDs can go stale (files moved between instances, episode file
+	// re-created). Sonarr reports unknown IDs as HTTP 500, which would otherwise
+	// defer the repair forever; retry once using path lookup instead. Runs after
+	// the repair-action defers below, so their locks are already released.
+	defer func() {
+		if metadata != nil && errors.Is(resultErr, errStaleSonarrIDs) {
+			slog.WarnContext(ctx, "Stored Sonarr IDs are stale, falling back to path lookup",
+				"instance", instanceName, "file_path", filePath, "error", resultErr)
+			resultErr = m.triggerSonarrRescanByPath(ctx, client, filePath, relativePath, instanceName, nil)
+		}
+	}()
+
 	slog.InfoContext(ctx, "Searching Sonarr for matching series",
 		"instance", instanceName,
 		"file_path", filePath,
