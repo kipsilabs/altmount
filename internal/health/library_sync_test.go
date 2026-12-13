@@ -231,3 +231,23 @@ func TestFindFilesToDelete_NormalizesBackslashes(t *testing.T) {
 	require.Len(t, toDelete, 1)
 	assert.Equal(t, "complete/orphan.mkv", toDelete[0])
 }
+
+// A streaming failure moves the .meta to corrupted_metadata/ and sets
+// repair_triggered; sync must keep that record until the arr is notified (#1083).
+func TestFindFilesToDelete_KeepsRepairTriggeredWithoutMeta(t *testing.T) {
+	worker := &LibrarySyncWorker{}
+
+	dbRecords := []database.AutomaticHealthCheckRecord{
+		{FilePath: "complete/repair.mkv", Status: database.HealthStatusRepairTriggered},
+		{FilePath: "complete/orphan.mkv", Status: database.HealthStatusHealthy},
+	}
+	metaFileSet := map[string]string{}
+
+	for name, lib := range map[string]map[string]bool{"metadata-only": nil, "full": {}} {
+		t.Run(name, func(t *testing.T) {
+			toDelete := worker.findFilesToDelete(context.Background(), dbRecords, metaFileSet, lib)
+			require.Len(t, toDelete, 1)
+			assert.Equal(t, "complete/orphan.mkv", toDelete[0])
+		})
+	}
+}
