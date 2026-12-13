@@ -369,6 +369,13 @@ func TestApplyNzbRename(t *testing.T) {
 			expected:         "release.mkv",
 		},
 		{
+			name:             "true: obfuscated sample keeps its name (#1105)",
+			renameToNzbName:  true,
+			nzbName:          "release.nzb",
+			originalFilename: "a3f9c1d2e4b5a6f7c8d9e0f1a2b3c4d5-sample.mkv",
+			expected:         "a3f9c1d2e4b5a6f7c8d9e0f1a2b3c4d5-sample.mkv",
+		},
+		{
 			name:             "true: renames leaf only, preserves subdirectory",
 			renameToNzbName:  true,
 			nzbName:          "movie.nzb",

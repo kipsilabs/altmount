@@ -247,7 +247,9 @@ func ProcessArchive(ctx context.Context, opts ProcessArchiveOptions) error {
 		virtualFilePath = strings.ReplaceAll(virtualFilePath, string(filepath.Separator), "/")
 
 		if existingMeta, err := metadataService.ReadFileMetadata(virtualFilePath); err == nil && existingMeta != nil {
-			if existingMeta.Status == metapb.FileStatus_FILE_STATUS_HEALTHY {
+			// Only the same file counts as already imported; a different size means
+			// another file (e.g. a loose sample) holds this path.
+			if existingMeta.Status == metapb.FileStatus_FILE_STATUS_HEALTHY && existingMeta.FileSize == sevenZipContent.Size {
 				slog.InfoContext(ctx, "Skipping re-import of healthy 7zip-extracted file",
 					"file", baseFilename,
 					"virtual_path", virtualFilePath)

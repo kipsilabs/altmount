@@ -25,6 +25,12 @@ func isSampleOrProof(filename string, size int64) bool {
 	return sampleProofPattern.MatchString(filename)
 }
 
+// IsSampleOrProofName reports whether filename looks like a sample or proof
+// file by name alone, regardless of size.
+func IsSampleOrProofName(filename string) bool {
+	return sampleProofPattern.MatchString(filename)
+}
+
 // createExtensionMap converts a slice of extensions to a map for O(1) lookups
 func createExtensionMap(extensions []string) map[string]bool {
 	extMap := make(map[string]bool, len(extensions))
