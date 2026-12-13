@@ -934,3 +934,121 @@ func BenchmarkAsyncReadBufferSequential(b *testing.B) {
 		a.Close()
 	}
 }
+
+// A request that starts inside the buffered window but runs past the fill
+// frontier must return the full length: the kernel treats a short FUSE reply
+// as end of file (#1100).
+func TestAsyncReadBuffer_RangeReadPastFrontierReturnsFullLength(t *testing.T) {
+	SetAsyncBufferBudget(0)
+	size := 32 * 1024 * 1024
+	data := testData(size)
+	src := &countingSource{data: data}
+	a := NewAsyncReadBuffer(context.Background(), src, 16*1024*1024, int64(size), nil)
+	defer a.Close()
+
+	// Arm streaming with sequential reads.
+	p := make([]byte, 128*1024)
+	off := int64(0)
+	for i := 0; i < armThreshold+1; i++ {
+		n, err := a.ReadAtContext(context.Background(), p, off)
+		if err != nil || n != len(p) {
+			t.Fatalf("arm read: n=%d err=%v", n, err)
+		}
+		off += int64(n)
+	}
+
+	// Large request starting inside the window, longer than a fill chunk.
+	big := make([]byte, 10*1024*1024)
+	n, err := a.ReadAtContext(context.Background(), big, off)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if n != len(big) {
+		t.Fatalf("short read: got %d want %d", n, len(big))
+	}
+	if !bytes.Equal(big, data[off:off+int64(len(big))]) {
+		t.Fatal("data mismatch")
+	}
+}
+
+// A source failure inside the file must reach the caller as an error even
+// when part of the request was already buffered, never as a short nil read.
+func TestAsyncReadBuffer_MissingDataInsideFileIsError(t *testing.T) {
+	SetAsyncBufferBudget(0)
+	size := 16 * 1024 * 1024
+	data := testData(size)
+	failAt := 6*1024*1024 + 1000
+	boom := errors.New("430 no such article")
+	src := &failingSource{data: data, failAt: failAt, err: boom}
+	a := NewAsyncReadBuffer(context.Background(), src, 8*1024*1024, int64(size), nil)
+	defer a.Close()
+
+	p := make([]byte, 256*1024)
+	off := int64(0)
+	var gotErr error
+	for off < int64(size) {
+		n, err := a.ReadAtContext(context.Background(), p, off)
+		off += int64(n)
+		if err != nil {
+			gotErr = err
+			break
+		}
+		if n < len(p) && off < int64(size) {
+			t.Fatalf("short read with nil error at offset %d (n=%d)", off, n)
+		}
+	}
+	if gotErr == nil {
+		t.Fatalf("read finished clean at %d, want error", off)
+	}
+	if errors.Is(gotErr, io.EOF) {
+		t.Fatalf("got EOF inside file, want real error: %v", gotErr)
+	}
+}
+
+// A source that ends early with a bare io.EOF inside the advertised size must
+// not look like a clean end of file.
+func TestAsyncReadBuffer_EarlyEOFInsideFileIsNotClean(t *testing.T) {
+	SetAsyncBufferBudget(0)
+	size := 16 * 1024 * 1024
+	data := testData(size)
+	src := &countingSource{data: data[:5*1024*1024]}
+	a := NewAsyncReadBuffer(context.Background(), src, 8*1024*1024, int64(size), nil)
+	defer a.Close()
+
+	p := make([]byte, 256*1024)
+	off := int64(0)
+	for off < int64(size) {
+		n, err := a.ReadAtContext(context.Background(), p, off)
+		off += int64(n)
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				t.Fatalf("clean EOF at %d inside %d-byte file", off, size)
+			}
+			return
+		}
+	}
+	t.Fatal("read finished clean")
+}
+
+// failingSource serves data up to failAt, returning the bytes before it with
+// a nil error and then err for any read touching failAt.
+type failingSource struct {
+	data   []byte
+	failAt int
+	err    error
+}
+
+func (s *failingSource) ReadAtContext(_ context.Context, p []byte, off int64) (int, error) {
+	if off >= int64(len(s.data)) {
+		return 0, io.EOF
+	}
+	if int(off) >= s.failAt {
+		return 0, s.err
+	}
+	end := int(off) + len(p)
+	if end > s.failAt {
+		n := copy(p, s.data[off:s.failAt])
+		return n, s.err
+	}
+	return copy(p, s.data[off:]), nil
+}

@@ -1527,8 +1527,12 @@ ephemeral:
 
 	buf := p[:end-off+1]
 	n, err = readFullContext(readCtx, reader, buf)
+	// The reader ran dry before filling a window that lies inside the
+	// advertised file: the rest of the data does not exist. Returning the
+	// prefix with a nil error would hand the FUSE kernel a short reply, which
+	// it treats as end of file and hides the failure from the application.
 	if err == io.ErrUnexpectedEOF {
-		err = nil
+		err = mvf.truncatedTailError(off + int64(n))
 	}
 	// The window lies inside the advertised file, yet a fresh reader at its
 	// start had nothing at all: the data behind this offset does not exist

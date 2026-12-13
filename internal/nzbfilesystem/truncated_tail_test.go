@@ -140,3 +140,22 @@ func TestTruncatedFinalArticleTriggersRepair(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, moved, "metadata must be moved to the corrupted folder")
 }
+
+// A non-sequential ReadAt that starts inside the data but runs into the
+// truncated tail must fail, not return the readable prefix with a nil error:
+// the FUSE kernel treats such a short reply as end of file (#1106).
+func TestTruncatedTailEphemeralReadAtIsNotSilentShortRead(t *testing.T) {
+	const n, segSize, short = 8, 64 << 10, 4760
+	fileSize := int64(n * segSize)
+	realEnd := fileSize - short
+
+	fp := newTruncatedTailPool(n, segSize, short)
+	mvf := newTestMVF(t, context.Background(), fp, n, segSize, 4)
+
+	start := realEnd - 70000
+	buf := make([]byte, 80000)
+	got, err := mvf.ReadAtContext(context.Background(), buf, start)
+	require.Error(t, err, "short read of %d bytes returned with nil error", got)
+	var corrupted *CorruptedFileError
+	assert.True(t, errors.As(err, &corrupted), "want *CorruptedFileError, got %T: %v", err, err)
+}
