@@ -348,7 +348,9 @@ func (lsw *LibrarySyncWorker) CleanupLibraryAudit(ctx context.Context, orphans, 
 }
 
 // refreshRcloneDirs tells an rclone mount to drop its cached listings of the
-// given virtual directories after files in them were deleted.
+// given virtual directories after files in them were deleted. It only forgets:
+// a directory emptied by the cleanup no longer exists, so vfs/refresh would
+// fail with "file does not exist" and the next access re-lists lazily anyway.
 func (lsw *LibrarySyncWorker) refreshRcloneDirs(dirs map[string]bool) {
 	if lsw.rcloneClient == nil || len(dirs) == 0 {
 		return
@@ -370,8 +372,8 @@ func (lsw *LibrarySyncWorker) refreshRcloneDirs(dirs map[string]bool) {
 	go func() {
 		c, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		if err := lsw.rcloneClient.RefreshDir(c, vfsName, list); err != nil {
-			slog.ErrorContext(c, "Failed to notify rclone VFS to refresh directories", "vfs", vfsName, "dir_count", len(list), "err", err)
+		if err := lsw.rcloneClient.ForgetDir(c, vfsName, list); err != nil {
+			slog.ErrorContext(c, "Failed to notify rclone VFS to forget directories", "vfs", vfsName, "dir_count", len(list), "err", err)
 		}
 	}()
 }

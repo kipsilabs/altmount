@@ -110,8 +110,10 @@ func (c *rcloneRcClient) RefreshDir(ctx context.Context, provider string, dirs [
 
 	var errs []error
 
-	// No vfs/forget first: see refreshOrder for why refresh alone is correct.
-	for _, dir := range refreshOrder(dirs) {
+	errs = append(errs, c.forgetDirs(ctx, baseUrl, provider, dirs)...)
+
+	// Issue a vfs/refresh call for each directory to ensure all parents/children are refreshed
+	for _, dir := range dirs {
 		if dir == "" {
 			continue
 		}
