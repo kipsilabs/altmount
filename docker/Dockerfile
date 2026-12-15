@@ -110,14 +110,14 @@ RUN apt-get update && \
         unzip && \
     echo "user_allow_other" >> /etc/fuse.conf && \
     case "$(uname -m)" in \
-        x86_64) ARCH=amd64; SHA256=349ac8fba6ff65d6247043f1750cdcb518ec5d500ef91463a10d37c0ccdf3702 ;; \
-        aarch64) ARCH=arm64; SHA256=7e1e8d69654941b7b7df84ee74c5f7fb09cce7d5496947fb7bf16b55ff427d10 ;; \
-        armv7l) ARCH=arm; SHA256=184ca0903eede5f627ed10f5b19c5e087273493285572e289e1561db496fbc98 ;; \
+        x86_64) ARCH=amd64; SHA256=76e009a1d5d9325eeec3f9e0f6140c48f7b06a8cc66cec4d8ce8f1024ffa6c31 ;; \
+        aarch64) ARCH=arm64; SHA256=3eef4b7ed3f71f9d8c37ab63939caafb35f61441819bb91c53b4ce5c1181c698 ;; \
+        armv7l) ARCH=arm; SHA256=ddb2e46c2c69b53ee7dc055da6a460e0e7c5b44eca47183ef638a672699f896a ;; \
         *) echo "Unsupported architecture: $(uname -m)" && exit 1 ;; \
     esac && \
-    curl -O "https://downloads.rclone.org/v1.75.2/rclone-v1.75.2-linux-${ARCH}.zip" && \
-    echo "${SHA256}  rclone-v1.75.2-linux-${ARCH}.zip" | sha256sum -c - && \
-    unzip "rclone-v1.75.2-linux-${ARCH}.zip" && \
+    curl -O "https://downloads.rclone.org/v1.76.1/rclone-v1.76.1-linux-${ARCH}.zip" && \
+    echo "${SHA256}  rclone-v1.76.1-linux-${ARCH}.zip" | sha256sum -c - && \
+    unzip "rclone-v1.76.1-linux-${ARCH}.zip" && \
     cp rclone-*/rclone /usr/local/bin/ && \
     chmod +x /usr/local/bin/rclone && \
     rm -rf rclone-* && \
