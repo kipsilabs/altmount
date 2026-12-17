@@ -54,6 +54,53 @@ func TestFormatStremioStreamDefaultPreset(t *testing.T) {
 	assert.Equal(t, "AltMount 🇩🇪 FHD - Knight and Day (2010) [1080p][Deu]", name)
 }
 
+// The structured tokens carry what the parser proves about a release: its
+// group, HDR format, audio languages and subtitle languages.
+func TestStreamDisplayStructuredTokens(t *testing.T) {
+	d := streamDisplay{
+		Preset:              "custom",
+		NameTemplate:        `{quality}< · {hdr}>< · {audio_langs}>< · {group}>`,
+		DescriptionTemplate: `{subs}`,
+		ShowCached:          false,
+	}
+	tests := []struct {
+		name, release, wantName, wantDesc string
+	}{
+		{
+			"MULTI remux with HDR and a group",
+			"Dune.Part.Two.2024.MULTi.VFF.VFQ.2160p.UHD.BluRay.REMUX.DV.HDR.HEVC.DTS-HD.MA.5.1-FRATERNiTY",
+			"4K · DV · French · FRATERNiTY",
+			"",
+		},
+		{
+			"named language pair",
+			"Movie.2024.1080p.WEB-DL.ITA-ENG-GRP",
+			"FHD · Italian + English · GRP",
+			"",
+		},
+		{
+			"subtitles only",
+			"Movie.2024.VOSTFR.1080p.WEB.x264",
+			"FHD",
+			"French",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			name, desc := formatStremioStream(d, prowlarr.NZBResult{Title: tt.release, Size: 1_000_000_000}, false)
+			assert.Equal(t, tt.wantName, name)
+			assert.Equal(t, tt.wantDesc, desc)
+		})
+	}
+}
+
+func TestStreamDisplayStructuredTokensRegistered(t *testing.T) {
+	for _, token := range []string{"group", "hdr", "audio_langs", "subs"} {
+		assert.True(t, isStreamDisplayToken(token), "%s is not a display token", token)
+	}
+	assert.Equal(t, "Italian + English", renderStreamTemplate("{audio_langs}", map[string]string{"audio_langs": "Italian + English"}))
+}
+
 func TestResolveStreamDisplay(t *testing.T) {
 	minimal := resolveStreamDisplay(config.StremioConfig{Display: config.StremioDisplayConfig{Preset: "minimal"}})
 	assert.Equal(t, streamDisplayPresets[2].NameTemplate, minimal.NameTemplate)
