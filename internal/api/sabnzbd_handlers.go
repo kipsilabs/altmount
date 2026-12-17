@@ -89,12 +89,12 @@ func (s *Server) handleSABnzbd(c *fiber.Ctx) error {
 	if apiKey != "" {
 		if s.validateAPIKey(c, apiKey) {
 			authenticated = true
-			// Still try auto-registration if ARR credentials provided
+			// Auto-registration can send an admin API key to the new instance.
 			if maUsername != "" && maPassword != "" {
 				if s.arrsService == nil {
 					return s.writeSABnzbdErrorFiber(c, "Radarr/Sonarr Management is disabled")
 				}
-				s.tryAutoRegisterARR(c)
+				s.tryAutoRegisterARR(c, apiKey)
 			}
 		}
 	}
@@ -116,7 +116,7 @@ func (s *Server) handleSABnzbd(c *fiber.Ctx) error {
 			return s.writeSABnzbdErrorFiber(c, "Radarr/Sonarr Management is disabled")
 		}
 
-		return s.writeSABnzbdErrorFiber(c, "Authentication required: provide either apikey or ma_username+ma_password")
+		return s.writeSABnzbdErrorFiber(c, "Authentication required: provide an AltMount API key or ma_username+ma_password for a configured integration")
 	}
 
 	// Get mode parameter to determine which API method to call
@@ -262,12 +262,10 @@ func (s *Server) handleSABnzbdQueuePause(c *fiber.Ctx, pause bool) error {
 	return s.writeSABnzbdResponseFiber(c, SABnzbdResponse{Status: true})
 }
 
-// tryAutoRegisterARR attempts to auto-register an ARR instance from SABnzbd request parameters
-// It extracts ma_username (ARR URL) and ma_password (ARR API key) from the query parameters
-// This method logs errors but does not fail the SABnzbd request if registration fails
-func (s *Server) tryAutoRegisterARR(c *fiber.Ctx) {
-	// Check if arrsService is available
-	if s.arrsService == nil {
+// tryAutoRegisterARR attempts registration for requests using an administrator's API key.
+// Registration failures are logged without failing the SABnzbd operation.
+func (s *Server) tryAutoRegisterARR(c *fiber.Ctx, altMountAPIKey string) {
+	if s.arrsService == nil || s.userRepo == nil {
 		return
 	}
 
@@ -277,6 +275,11 @@ func (s *Server) tryAutoRegisterARR(c *fiber.Ctx) {
 
 	// Both parameters must be present
 	if maUsername == "" || maPassword == "" {
+		return
+	}
+
+	user, err := s.userRepo.GetUserByAPIKey(c.Context(), altMountAPIKey)
+	if err != nil || user == nil || !user.IsAdmin {
 		return
 	}
 
@@ -302,8 +305,7 @@ func (s *Server) tryAutoRegisterARR(c *fiber.Ctx) {
 	slog.InfoContext(c.Context(), "Successfully auto-registered ARR instance", "arr_url", arrURL)
 }
 
-// validateARRCredentials validates ARR credentials and auto-registers if needed
-// Returns true if credentials are valid (either already registered or newly registered)
+// validateARRCredentials checks credentials against an existing integration.
 func (s *Server) validateARRCredentials(c *fiber.Ctx, maUsername, maPassword string) bool {
 	if s.arrsService == nil {
 		slog.ErrorContext(c.Context(), "ARR service not available for credential validation")
@@ -317,31 +319,15 @@ func (s *Server) validateARRCredentials(c *fiber.Ctx, maUsername, maPassword str
 		return false
 	}
 
-	arrAPIKey := maPassword
-
-	// Step 1: Check if instance exists and credentials match
-	if instance := s.findARRInstanceByURL(arrURL); instance != nil {
-		// Instance exists, verify credentials match
-		if instance.APIKey == arrAPIKey {
-			return true
-		}
-
+	instance := s.findARRInstanceByURL(arrURL)
+	if instance == nil {
+		return false
+	}
+	if instance.APIKey != maPassword {
 		slog.ErrorContext(c.Context(), "ARR credentials do not match registered instance", "arr_url", arrURL)
 		return false
 	}
 
-	// Step 2: Instance doesn't exist, try to register it
-	slog.DebugContext(c.Context(), "ARR instance not found, attempting auto-registration", "arr_url", arrURL)
-
-	if err := s.arrsService.RegisterInstance(c.Context(), arrURL, arrAPIKey); err != nil {
-		slog.ErrorContext(c.Context(), "Failed to auto-register ARR instance",
-			"arr_url", arrURL,
-			"error", err)
-
-		return false
-	}
-
-	slog.InfoContext(c.Context(), "Successfully auto-registered and validated ARR instance", "arr_url", arrURL)
 	return true
 }
 
