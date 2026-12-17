@@ -56,9 +56,11 @@ The per-user **API key** (visible in **System → Settings**) is only honoured b
 
 | Endpoint | Accepts |
 |----------|---------|
-| `/sabnzbd` — SABnzbd-compatible API | `?apikey=` or `ma_username` + `ma_password` |
+| `/sabnzbd` — SABnzbd-compatible API | `?apikey=` or `ma_username` + `ma_password` for a configured integration |
 | `POST /api/arrs/webhook` — Sonarr/Radarr webhook | `?apikey=` (required) |
 | `POST /api/import/file` — manual NZB file import | `?apikey=` (required) |
+
+Automatic registration of a new Sonarr or Radarr integration through SABnzbd requires the API key of an AltMount administrator. You can also add the integration manually in AltMount settings.
 
 The [duplicate lookup endpoint](./duplicate-lookup.md), `POST /api/files/duplicate-lookup`, accepts the raw API key through the `X-API-Key` header. It requires that header even when interactive login is disabled and does not accept `?apikey=` or a JWT as a substitute.
 
