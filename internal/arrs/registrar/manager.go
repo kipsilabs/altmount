@@ -2,7 +2,9 @@ package registrar
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/url"
 	"strings"
@@ -963,6 +965,12 @@ func (m *Manager) TestDownloadClientRegistration(ctx context.Context, altmountHo
 				},
 			}
 			testErr = client.TestDownloadClientContext(ctx, dc)
+		}
+
+		// Newer Radarr/Lidarr/Readarr builds answer a successful
+		// downloadClient/test with an empty body, which starr reports as EOF.
+		if errors.Is(testErr, io.EOF) {
+			testErr = nil
 		}
 
 		if testErr != nil {
