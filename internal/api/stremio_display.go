@@ -49,7 +49,7 @@ var streamDisplayPresets = []streamDisplayPreset{
 var streamDisplayTokens = []string{
 	"addon", "cached", "title", "year", "release", "quality", "resolution",
 	"source", "codec", "audio", "flag", "lang", "language", "size", "size1",
-	"size0", "indexer",
+	"size0", "indexer", "group", "hdr", "audio_langs", "subs",
 }
 
 // streamDisplay is the resolved display configuration for one request.
@@ -89,18 +89,22 @@ func resolveStreamDisplay(cfg config.StremioConfig) streamDisplay {
 func streamLabelFields(r prowlarr.NZBResult, cached bool, d streamDisplay) map[string]string {
 	meta := prowlarr.InferReleaseMeta(r.Title)
 	fields := map[string]string{
-		"addon":      "AltMount",
-		"title":      meta.ParsedTitle,
-		"release":    r.Title,
-		"quality":    meta.QualityLabel,
-		"resolution": meta.Resolution,
-		"source":     meta.Quality,
-		"codec":      meta.Codec,
-		"audio":      meta.Audio,
-		"flag":       meta.FlagEmoji,
-		"lang":       meta.LangCode,
-		"language":   meta.Language,
-		"indexer":    r.Indexer,
+		"addon":       "AltMount",
+		"title":       meta.ParsedTitle,
+		"release":     r.Title,
+		"quality":     meta.QualityLabel,
+		"resolution":  meta.Resolution,
+		"source":      meta.Quality,
+		"codec":       meta.Codec,
+		"audio":       meta.Audio,
+		"flag":        meta.FlagEmoji,
+		"lang":        meta.LangCode,
+		"language":    meta.Language,
+		"indexer":     r.Indexer,
+		"group":       meta.Group,
+		"hdr":         meta.HDR,
+		"audio_langs": joinLanguageList(meta.LanguageInfo.Audio),
+		"subs":        joinLanguageList(meta.LanguageInfo.Subs),
 	}
 	if fields["title"] == "" {
 		fields["title"] = r.Title
@@ -122,6 +126,13 @@ func streamLabelFields(r prowlarr.NZBResult, cached bool, d streamDisplay) map[s
 	return fields
 }
 
+// joinLanguageList renders the audio or subtitle languages a release proves,
+// such as "Italian + English". An empty list renders empty, so a <...> group
+// holding the token is dropped.
+func joinLanguageList(languages []string) string {
+	return strings.Join(languages, " + ")
+}
+
 // formatStreamSize shows a size in GB with the given decimals. Whole-GB
 // rounding keeps one decimal below 1 GB, so a small file never reads "0 GB".
 func formatStreamSize(bytes int64, decimals int) string {
@@ -133,7 +144,7 @@ func formatStreamSize(bytes int64, decimals int) string {
 }
 
 var (
-	streamTemplateToken = regexp.MustCompile(`\{([a-z0-9]+)\}`)
+	streamTemplateToken = regexp.MustCompile(`\{([a-z0-9_]+)\}`)
 	streamTemplateGroup = regexp.MustCompile(`<([^<>]*)>`)
 	streamTemplateSpace = regexp.MustCompile(`[ \t]{2,}`)
 )

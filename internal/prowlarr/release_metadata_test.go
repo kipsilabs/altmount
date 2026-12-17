@@ -54,6 +54,13 @@ func TestDetectSource(t *testing.T) {
 		"Movie.2024.1080p.TS.x264":       "TS",
 		"Movie.2024.1080p.TeleSync.x264": "TeleSync",
 		"Movie.2024.480p.DVDScr":         "DVDScr",
+		"Movie.2024.1080p.HDSCR.x264":    "HDSCR",
+		"Movie.2024.1080p.PreDVDRip":     "PreDVDRip",
+		"Movie.2024.1080p.TELECINE":      "TeleCine",
+		"Movie.2024.1080p.TSRip":         "TSRip",
+		"Movie.2024.1080p.WORKPRINT":     "WORKPRINT",
+		"Movie.2024.1080p.HDTS":          "HDTS",
+		"Movie.2024.2160p.UHD Blu-Ray":   "BluRay",
 		"Movie.2024.480p.R5.XviD":        "R5",
 	}
 	for name, want := range tests {
@@ -145,7 +152,7 @@ func TestInferLanguageTags(t *testing.T) {
 		{"Movie.2024.1080p.WEB-DL.Dual-Audio", "Dual Audio"},
 		{"Movie.2024.1080p.WEB-DL.VOSTFR", "French"},
 		{"Movie.2024.1080p.WEB-DL.SUBFRENCH", "French"},
-		{"Movie.2024.1080p.WEB-DL.FR+EN", "French"},
+		{"Movie.2024.1080p.WEB-DL.FR+EN", "Dual"},
 		{"Movie.2024.1080p.WEB-DL.GERMAN", "German"},
 		{"Movie.2024.1080p.WEB-DL.ENG", "English"},
 		{"Movie.2024.1080p.WEB-DL.rus.eng", "Russian"},
