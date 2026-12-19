@@ -1343,7 +1343,13 @@ func (s *Server) searchStremioReleases(
 
 	// Filter out failed releases and convert to prowlarr.NZBResult
 	var filtered []prowlarr.NZBResult
+	// Movies the indexer matched by IMDb ID may carry an alternative title;
+	// trust them here as mediaMismatchReason does.
+	idMatched := make(map[string]bool)
 	for _, sr := range scoredReleases {
+		if sr.ByIDSearch && streamType == "movie" && !isJunkRelease(sr.Title) {
+			idMatched[sr.DownloadURL] = true
+		}
 		safeTitle := sanitizeFilename(sr.Title)
 		idxID, _ := strconv.Atoi(sr.IndexerID)
 		candidate := stremioPlayCandidate{
@@ -1379,7 +1385,7 @@ func (s *Server) searchStremioReleases(
 	var uncached []prowlarr.NZBResult
 	var droppedNames []string
 	for _, r := range filtered {
-		if !releaseMatchesContent(streamType, r.Title, expectedTitle, expectedYear, season, episode, seriesMatchCtx) {
+		if !idMatched[r.DownloadURL] && !releaseMatchesContent(streamType, r.Title, expectedTitle, expectedYear, season, episode, seriesMatchCtx) {
 			droppedNames = append(droppedNames, fmt.Sprintf("%q (%s)", r.Title, r.Indexer))
 			continue
 		}
