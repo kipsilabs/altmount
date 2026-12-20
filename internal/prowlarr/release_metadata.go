@@ -121,7 +121,7 @@ var atmosPattern = regexp.MustCompile(`\batmos(?:[ ._-]?[1-7]\.[01])?\b`)
 var ddpaPattern = regexp.MustCompile(`\bddpa(?:[ ._-]?[1-7]\.[01])?\b`)
 
 var leadingBracketGroupPattern = regexp.MustCompile(`^\s*\[([^\]]+)\]`)
-var trailingGroupPattern = regexp.MustCompile(`-\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*$`)
+var trailingGroupPattern = regexp.MustCompile(`-\s*([A-Za-z0-9][A-Za-z0-9._]*)\s*$`)
 
 // stripReleaseDecorations removes the file extension and trailing site tag
 // from a release name without changing its case, because the language matcher
@@ -186,18 +186,22 @@ func detectAudio(text string) string {
 // that is really a language or technical token. PTN's raw Group is only a
 // seed; a leading [Group] bracket covers anime names PTN leaves empty.
 func detectGroup(title string, info *parsetorrentname.TorrentInfo) string {
-	candidates := make([]string, 0, 2)
+	type candidate struct {
+		raw         string
+		fromBracket bool
+	}
+	candidates := make([]candidate, 0, 3)
 	if info != nil && strings.TrimSpace(info.Group) != "" {
-		candidates = append(candidates, info.Group)
+		candidates = append(candidates, candidate{raw: info.Group})
 	}
 	if match := leadingBracketGroupPattern.FindStringSubmatch(title); len(match) > 1 {
-		candidates = append(candidates, match[1])
+		candidates = append(candidates, candidate{raw: match[1], fromBracket: true})
 	}
 	if match := trailingGroupPattern.FindStringSubmatch(title); len(match) > 1 {
-		candidates = append(candidates, match[1])
+		candidates = append(candidates, candidate{raw: match[1]})
 	}
-	for _, candidate := range candidates {
-		if group := cleanGroup(candidate); group != "" {
+	for _, c := range candidates {
+		if group := cleanGroup(c.raw, c.fromBracket, title); group != "" {
 			return group
 		}
 	}
@@ -214,7 +218,42 @@ func knownReleaseSite(group string) bool {
 	return knownReleaseSites[strings.ToLower(strings.TrimSpace(group))]
 }
 
-func cleanGroup(raw string) string {
+// compoundGroupTails are hyphenated source and audio tokens whose tail PTN and
+// the trailing-group pattern report as the group when a name ends in the token
+// itself ("...1080p.WEB-DL" -> "DL"). A tail counts only when the title spells
+// its prefix, so a real group named DL, ES, HD or X.Men is kept.
+var compoundGroupTails = []struct {
+	prefix string
+	tail   string
+}{
+	{"web", "dl"}, {"web", "rip"}, {"blu", "ray"},
+	{"dts", "es"}, {"dts", "hd"}, {"dts", "x"},
+	{"h", "264"}, {"h", "265"}, {"ac", "3"},
+}
+
+// compoundTokenTail reports whether group is the tail of a compound token the
+// title ends with. The match is anchored at the end of the name so a token
+// earlier in the title cannot reject a real trailing group.
+func compoundTokenTail(group, title string) bool {
+	lower := strings.ToLower(strings.TrimSpace(group))
+	if lower == "" {
+		return false
+	}
+	title = strings.ToLower(stripReleaseDecorations(title))
+	for _, token := range compoundGroupTails {
+		if !strings.HasPrefix(lower, token.tail) {
+			continue
+		}
+		for _, sep := range []string{"-", ".", "_", " "} {
+			if strings.HasSuffix(title, token.prefix+sep+lower) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func cleanGroup(raw string, fromBracket bool, title string) string {
 	group := strings.TrimSpace(raw)
 	group = strings.Trim(group, "-. []()")
 	group = releaseExtensionPattern.ReplaceAllString(group, "")
@@ -226,11 +265,22 @@ func cleanGroup(raw string) string {
 		}
 		group = next
 	}
+	// "NTb [TAoE]" carries a trailing bracket group glued on by PTN; the token
+	// before it is the real group.
+	if cut := strings.Index(group, " ["); cut > 0 {
+		group = strings.TrimSpace(group[:cut])
+	}
 	if group == "" {
 		return ""
 	}
+	// A release group is one token, except a leading [Group] bracket, whose
+	// name may contain spaces ("[Anime Time]"). Spaces in any other candidate
+	// come from a token tail that PTN glued on ("WEB-DL ES").
+	if !fromBracket && strings.ContainsAny(group, " \t") {
+		return ""
+	}
 	lower := strings.ToLower(group)
-	if knownReleaseSite(lower) {
+	if knownReleaseSite(lower) || compoundTokenTail(group, title) {
 		return ""
 	}
 	if inferLanguageTag(group) != "" ||

@@ -206,6 +206,18 @@ func TestInferReleaseMeta(t *testing.T) {
 			"[SubsPlease] Show - 01 (1080p).mkv",
 			"1080p", "", "", "", "", "SubsPlease", "",
 		},
+		{
+			"Movie.2024.1080p.WEB-DL",
+			"1080p", "WEB-DL", "", "", "", "", "",
+		},
+		{
+			"Movie 2024 1080p WEB-DL ES",
+			"1080p", "WEB-DL", "", "", "", "", "",
+		},
+		{
+			"Movie.2024.1080p.WEB-DL-GRP",
+			"1080p", "WEB-DL", "", "", "", "GRP", "",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -215,6 +227,48 @@ func TestInferReleaseMeta(t *testing.T) {
 				meta.Group != tt.group || meta.Language != tt.language {
 				t.Fatalf("InferReleaseMeta(%q) = %+v, want resolution=%q source=%q codec=%q audio=%q hdr=%q group=%q language=%q",
 					tt.name, meta, tt.resolution, tt.source, tt.codec, tt.audio, tt.hdr, tt.group, tt.language)
+			}
+		})
+	}
+}
+
+// A compound token at the end of a name is not a release group. Only the group
+// is asserted here, because audio labels for the same token may differ between
+// branches while the group verdict must not.
+func TestGroupIgnoresTokenTails(t *testing.T) {
+	for _, tt := range []struct {
+		name, want string
+	}{
+		// Compound tokens at the end of a name are not a group.
+		{"Movie.2024.1080p.WEB-DL", ""},
+		{"Movie 2024 1080p WEB-DL ES", ""},
+		{"Movie.2024.1080p.BluRay.DTS-ES.6.1", ""},
+		{"Movie.2024.1080p.BluRay.DTS-HD", ""},
+		{"Movie.2024.1080p.BluRay.DTS-HD.MA.5.1", ""},
+		{"Movie.2024.1080p.BluRay.DTS-X", ""},
+		{"Movie.2024.1080p.Blu-Ray", ""},
+		{"Movie.2024.1080p.WEB-Rip", ""},
+		{"Movie.2024.1080p.AC-3", ""},
+		{"Movie.2024.1080p.H-264", ""},
+		{"Movie.2024.1080p.WEB-DL-ES", "ES"},
+		// A real group whose name looks like a token tail is kept.
+		{"Movie.2024.1080p.BluRay.x264-DL", "DL"},
+		{"Movie.2024.1080p.BluRay.x264-ES", "ES"},
+		{"Movie.2024.1080p.BluRay.x264-HD", "HD"},
+		{"Movie.2024.1080p.BluRay.x264-X.Men", "X.Men"},
+		// A compound token earlier in the title does not reject the group.
+		{"Movie.WEB-DL.x264-DL", "DL"},
+		{"Movie.2024.1080p.WEB-DL-GRP", "GRP"},
+		{"Movie.2024.1080p.BluRay.x264-SiGLA", "SiGLA"},
+		// Leading bracket groups may contain spaces.
+		{"[Anime Time] Show - 01 (1080p)", "Anime Time"},
+		{"[Erai raws] Show - 01 [1080p]", "Erai raws"},
+		// PTN glues a trailing bracket group on; keep the token before it.
+		{"Movie.2024.1080p.Blu-ray.x264-NTb [TAoE]", "NTb"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := InferReleaseMeta(tt.name).Group; got != tt.want {
+				t.Errorf("InferReleaseMeta(%q).Group = %q, want %q", tt.name, got, tt.want)
 			}
 		})
 	}
