@@ -159,8 +159,10 @@ func TestRefreshDirsFor_NoWindowsSeparatorReachesRclone(t *testing.T) {
 }
 
 type countingVFSClient struct {
-	calls  int
-	onCall func(call int)
+	calls    int
+	forgets  [][]string
+	onCall   func(call int)
+	onForget func()
 }
 
 func (c *countingVFSClient) RefreshDir(context.Context, string, []string) error {
@@ -171,7 +173,13 @@ func (c *countingVFSClient) RefreshDir(context.Context, string, []string) error 
 	return nil
 }
 
-func (*countingVFSClient) ForgetDir(context.Context, string, []string) error { return nil }
+func (c *countingVFSClient) ForgetDir(_ context.Context, _ string, dirs []string) error {
+	c.forgets = append(c.forgets, dirs)
+	if c.onForget != nil {
+		c.onForget()
+	}
+	return nil
+}
 
 func TestNotifyVFSReRefreshesUntilVisibleOnMount(t *testing.T) {
 	oldAttempts, oldDelay := mountVisibilityAttempts, mountVisibilityRetryDelay
@@ -184,21 +192,32 @@ func TestNotifyVFSReRefreshesUntilVisibleOnMount(t *testing.T) {
 		mountType config.MountType
 		appearOn  int // refresh call after which the path appears; 0 = never
 		wantCalls int
+		// appearOnForget makes the path show up only once it is forgotten.
+		appearOnForget bool
+		wantForgets    int
 	}{
 		{name: "visible after first refresh", mountType: config.MountTypeRClone, appearOn: 1, wantCalls: 1},
 		{name: "visible after re-refresh", mountType: config.MountTypeRClone, appearOn: 3, wantCalls: 3},
-		{name: "never visible gives up", mountType: config.MountTypeRClone, appearOn: 0, wantCalls: 4},
+		{name: "visible only after forget", mountType: config.MountTypeRClone, appearOnForget: true, wantCalls: 5, wantForgets: 1},
+		{name: "never visible gives up", mountType: config.MountTypeRClone, appearOn: 0, wantCalls: 5, wantForgets: 1},
 		{name: "external mount not checked", mountType: config.MountTypeRCloneExternal, appearOn: 0, wantCalls: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mountPath := t.TempDir()
-			client := &countingVFSClient{onCall: func(call int) {
-				if call == tc.appearOn {
-					if err := os.MkdirAll(filepath.Join(mountPath, filepath.FromSlash(release)), 0755); err != nil {
-						t.Fatal(err)
-					}
+			appear := func() {
+				if err := os.MkdirAll(filepath.Join(mountPath, filepath.FromSlash(release)), 0755); err != nil {
+					t.Fatal(err)
 				}
-			}}
+			}
+			client := &countingVFSClient{}
+			client.onCall = func(call int) {
+				if call == tc.appearOn {
+					appear()
+				}
+			}
+			if tc.appearOnForget {
+				client.onForget = appear
+			}
 			coordinator := NewCoordinator(Config{
 				ConfigGetter: func() *config.Config {
 					return &config.Config{MountType: tc.mountType, MountPath: mountPath}
@@ -208,6 +227,12 @@ func TestNotifyVFSReRefreshesUntilVisibleOnMount(t *testing.T) {
 			coordinator.NotifyVFS(context.Background(), release, false)
 			if client.calls != tc.wantCalls {
 				t.Fatalf("RefreshDir calls = %d, want %d", client.calls, tc.wantCalls)
+			}
+			if len(client.forgets) != tc.wantForgets {
+				t.Fatalf("ForgetDir calls = %d, want %d", len(client.forgets), tc.wantForgets)
+			}
+			if tc.wantForgets > 0 && !equalStrings(client.forgets[0], refreshDirsFor(release)) {
+				t.Fatalf("forgot %q, want %q", client.forgets[0], refreshDirsFor(release))
 			}
 		})
 	}
