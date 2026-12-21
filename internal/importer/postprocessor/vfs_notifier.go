@@ -87,9 +87,8 @@ var (
 // the refresh on a miss. rclone answering vfs/refresh with OK does not
 // guarantee the kernel-side view has caught up, and an *arr that probes the
 // path in that window fails the import even though a later manual import
-// succeeds. If re-refreshing is not enough, forgetAndRefresh is tried once.
-// The check is best-effort: a path that never appears is logged and the import
-// proceeds.
+// succeeds. The check is best-effort: a path that never appears is logged and
+// the import proceeds, exactly as before.
 func (c *Coordinator) ensureVisibleOnMount(ctx context.Context, rcloneClient rclonecli.RcloneRcClient, vfsName, mountPath, resultingPath string, dirs []string) {
 	if mountPath == "" {
 		return
@@ -105,7 +104,8 @@ func (c *Coordinator) ensureVisibleOnMount(ctx context.Context, rcloneClient rcl
 			return
 		}
 		if attempt >= mountVisibilityAttempts {
-			c.forgetAndRefresh(ctx, rcloneClient, vfsName, target, dirs)
+			slog.WarnContext(ctx, "Imported path still not visible on rclone mount after refresh",
+				"path", target, "attempts", attempt)
 			return
 		}
 		select {
@@ -118,29 +118,6 @@ func (c *Coordinator) ensureVisibleOnMount(ctx context.Context, rcloneClient rcl
 				"path", target, "error", err)
 		}
 	}
-}
-
-// forgetAndRefresh is the last resort for a path that refreshing alone never
-// made visible. RefreshDir deliberately does not forget (see
-// rclonecli.refreshOrder), because forget can leave the mount holding detached
-// directory nodes; it is only worth that risk once the path is already missing.
-// It warns either way so we can tell whether this fallback is ever needed.
-func (c *Coordinator) forgetAndRefresh(ctx context.Context, rcloneClient rclonecli.RcloneRcClient, vfsName, target string, dirs []string) {
-	slog.WarnContext(ctx, "Imported path not visible on rclone mount after refresh, falling back to vfs/forget",
-		"path", target, "dirs", dirs)
-
-	if err := rcloneClient.ForgetDir(ctx, vfsName, dirs); err != nil {
-		slog.WarnContext(ctx, "Failed to forget rclone VFS directories",
-			"path", target, "error", err)
-	}
-	if err := rcloneClient.RefreshDir(ctx, vfsName, dirs); err != nil {
-		slog.WarnContext(ctx, "Failed to refresh rclone VFS after forget",
-			"path", target, "error", err)
-	}
-
-	_, err := os.Stat(target)
-	slog.WarnContext(ctx, "Finished rclone VFS forget fallback",
-		"path", target, "visible", err == nil)
 }
 
 // RefreshMountPathIfNeeded refreshes the mount path cache if required
