@@ -256,7 +256,9 @@ func TestCarriesOriginalAudio(t *testing.T) {
 		{"Some.Film.2020.DUAL.AUDIO.1080p.BluRay-GRP", true},
 		{"Avengers.Endgame.2019.1080p.BluRay.x264-GRP", true},
 		{"Knight.and.Day.2010.GERMAN.1080p.BluRay.x264-GRP", false},
-		{"Knight and Day 2010.English.480p.R5.AAC-NoGroup", false},
+		// English is the original audio in nearly every library, so the tag
+		// must not cost the original-audio bonus.
+		{"Knight and Day 2010.English.480p.R5.AAC-NoGroup", true},
 	}
 	for _, tt := range tests {
 		if got := CarriesOriginalAudio(tt.title); got != tt.want {
