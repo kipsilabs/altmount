@@ -164,12 +164,8 @@ func isInternalIP(ip net.IP) bool {
 	return ip.IsLoopback() || ip.IsPrivate()
 }
 
-// validateInternalARRURL rejects ARR auto-registration targets that are not on an internal
-// network. Auto-registration is reachable via the unauthenticated SABnzbd ARR-credential
-// path, so an external URL here would let a caller drive AltMount into issuing outbound
-// requests to — and persisting — an attacker-chosen destination (SSRF). Legitimate
-// Radarr/Sonarr instances always live on loopback or a private network; a genuinely external
-// ARR can still be added manually through the UI.
+// validateInternalARRURL limits ARR auto-registration to loopback and private networks.
+// External instances can be added manually through the UI.
 func validateInternalARRURL(arrURL string, lookupIP func(host string) ([]net.IP, error)) error {
 	if strings.TrimSpace(arrURL) == "" {
 		return fmt.Errorf("ARR URL is empty")
@@ -215,8 +211,7 @@ func (m *Manager) RegisterInstance(ctx context.Context, arrURL, apiKey string) (
 		return false, fmt.Errorf("config manager not available")
 	}
 
-	// Reject non-internal targets before dialing out. Auto-registration is reachable via the
-	// unauthenticated SABnzbd ARR-credential path; an external URL here would be SSRF.
+	// Reject non-internal targets before dialing out.
 	if err := validateInternalARRURL(arrURL, func(host string) ([]net.IP, error) {
 		addrs, lErr := net.DefaultResolver.LookupIPAddr(ctx, host)
 		if lErr != nil {
