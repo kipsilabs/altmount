@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -264,5 +265,39 @@ func TestCarriesOriginalAudio(t *testing.T) {
 		if got := CarriesOriginalAudio(tt.title); got != tt.want {
 			t.Errorf("CarriesOriginalAudio(%q) = %v, want %v", tt.title, got, tt.want)
 		}
+	}
+}
+
+func TestSameHostPort(t *testing.T) {
+	parse := func(raw string) *url.URL {
+		u, err := url.Parse(raw)
+		require.NoError(t, err)
+		return u
+	}
+	tests := []struct {
+		name, a, b string
+		want       bool
+	}{
+		{"same explicit origin", "http://192.168.1.10:9696", "http://192.168.1.10:9696/api?t=get", true},
+		{"https default port", "https://prowlarr.example", "https://prowlarr.example:443/api", true},
+		{"http default port", "http://prowlarr.example", "http://prowlarr.example:80/api", true},
+		{"other port", "https://prowlarr.example", "https://prowlarr.example:8443/api", false},
+		{"other scheme", "https://prowlarr.example", "http://prowlarr.example/api", false},
+		{"other host", "http://192.168.1.10:9696", "http://192.168.1.11:9696/api", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, sameHostPort(parse(tt.a), parse(tt.b)))
+		})
+	}
+	assert.False(t, sameHostPort(nil, parse("http://prowlarr.example")))
+}
+
+func TestParseTorrentNameRecoversPanic(t *testing.T) {
+	// go-parse-torrent-name slices out of range on overlapping bracket matches.
+	// parseTorrentName recovers, so the release still reaches the caller.
+	for _, name := range []string{"[1080p 720p]", "[ABC 1080p]", "[720p]x1080p"} {
+		require.Nil(t, parseTorrentName(name), name)
+		require.NotPanics(t, func() { _ = InferReleaseMeta(name) }, name)
 	}
 }

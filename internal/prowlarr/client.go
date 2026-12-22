@@ -528,9 +528,7 @@ func (c *Client) DownloadNZB(ctx context.Context, downloadURL string) ([]byte, e
 	}
 
 	prowlarrHostURL, _ := url.Parse(c.host)
-	isProwlarrHost := prowlarrHostURL != nil && prowlarrHostURL.Host != "" &&
-		strings.EqualFold(prowlarrHostURL.Scheme, reqURL.Scheme) &&
-		strings.EqualFold(prowlarrHostURL.Host, reqURL.Host)
+	isProwlarrHost := sameHostPort(prowlarrHostURL, reqURL)
 
 	if !isProwlarrHost {
 		// Literal-IP-only check; DNS hostnames are NOT resolved (see
@@ -567,4 +565,32 @@ func (c *Client) DownloadNZB(ctx context.Context, downloadURL string) ([]byte, e
 	}
 
 	return io.ReadAll(io.LimitReader(resp.Body, 50*1024*1024))
+}
+
+// sameHostPort reports whether two URLs name the same origin. An omitted port
+// means the scheme default, so "https://prowlarr" and "https://prowlarr:443"
+// match while a different port or scheme does not.
+func sameHostPort(a, b *url.URL) bool {
+	if a == nil || b == nil || a.Host == "" || b.Host == "" {
+		return false
+	}
+	if !strings.EqualFold(a.Scheme, b.Scheme) {
+		return false
+	}
+	hostA, portA := hostPortWithDefault(a)
+	hostB, portB := hostPortWithDefault(b)
+	return strings.EqualFold(hostA, hostB) && portA == portB
+}
+
+func hostPortWithDefault(u *url.URL) (string, string) {
+	port := u.Port()
+	if port == "" {
+		switch strings.ToLower(u.Scheme) {
+		case "http":
+			port = "80"
+		case "https":
+			port = "443"
+		}
+	}
+	return u.Hostname(), port
 }
