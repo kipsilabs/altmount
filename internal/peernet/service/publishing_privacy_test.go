@@ -1,7 +1,6 @@
 package service
 
 import (
-	"bytes"
 	"context"
 	"strings"
 	"sync"
@@ -51,6 +50,32 @@ func (s *capturingSink) kinds(t *testing.T) (rel, att int) {
 		}
 	}
 	return
+}
+
+// Inspect the published text fields because binary fields can contain the same byte sequences by chance.
+func publishedText(t *testing.T, raw []byte) []string {
+	t.Helper()
+	env, err := records.Peek(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	switch env.Kind {
+	case records.KindRelease:
+		release, err := records.DecodeReleaseRecord(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return []string{release.Title, release.Media.IMDb}
+	case records.KindAttestation:
+		attestation, err := records.DecodeHealthAttestation(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return attestation.Backbones
+	default:
+		t.Fatalf("unexpected record kind %v", env.Kind)
+		return nil
+	}
 }
 
 const (
@@ -113,16 +138,18 @@ func TestNoLocalNameLeavesTheNodeInAnyRecord(t *testing.T) {
 	if rel, att := sink.kinds(t); rel != 1 || att != 1 {
 		t.Fatalf("want one release and one attestation record, got %d/%d (status %+v)", rel, att, p.stats.snapshot())
 	}
+	assertPublishedTextOmits(t, sink, allMarkers)
+	assertPublishedTextOmits(t, sink, []string{"tv/", ".mkv", "/nzbs", "history", "movies"})
+}
+
+func assertPublishedTextOmits(t *testing.T, sink *capturingSink, fragments []string) {
+	t.Helper()
 	for i, raw := range sink.all() {
-		low := bytes.ToLower(raw)
-		for _, m := range allMarkers {
-			if bytes.Contains(low, []byte(strings.ToLower(m))) {
-				t.Errorf("record %d contains %q", i, m)
-			}
-		}
-		for _, frag := range []string{"tv/", ".mkv", "/nzbs", "history", "movies"} {
-			if bytes.Contains(low, []byte(frag)) {
-				t.Errorf("record %d contains the path fragment %q", i, frag)
+		for _, value := range publishedText(t, raw) {
+			for _, fragment := range fragments {
+				if strings.Contains(strings.ToLower(value), strings.ToLower(fragment)) {
+					t.Errorf("record %d contains %q", i, fragment)
+				}
 			}
 		}
 	}
@@ -217,14 +244,7 @@ func TestNoPasswordMarkerLeavesTheNodeInAnyRecord(t *testing.T) {
 			if rel, _ := sink.kinds(t); rel != 1 {
 				t.Fatalf("want a release record, got status %+v", p.stats.snapshot())
 			}
-			for i, raw := range sink.all() {
-				low := bytes.ToLower(raw)
-				for _, frag := range []string{strings.ToLower(markerPassword), "{{", "}}", "1234-", ".nzb"} {
-					if bytes.Contains(low, []byte(frag)) {
-						t.Errorf("record %d contains %q", i, frag)
-					}
-				}
-			}
+			assertPublishedTextOmits(t, sink, []string{markerPassword, "{{", "}}", "1234-", ".nzb"})
 		})
 	}
 }

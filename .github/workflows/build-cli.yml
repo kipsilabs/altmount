@@ -129,16 +129,9 @@ jobs:
           retention-days: 1
 
   create-universal-darwin:
-    runs-on: macos-latest
+    runs-on: ubuntu-24.04
     needs: build-cli
-    permissions:
-      contents: write
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
       - name: Download darwin-amd64 binary
         uses: actions/download-artifact@v8
         with:
@@ -157,12 +150,21 @@ jobs:
           tar -xzf altmount-cli_v${{ inputs.version }}_darwin_amd64.tar.gz
           tar -xzf altmount-cli_v${{ inputs.version }}_darwin_arm64.tar.gz
 
+      - name: Install LLVM tools
+        run: |
+          if ! command -v llvm-lipo-18 >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends llvm-18
+          fi
+
       - name: Create universal binary
         run: |
-          lipo -create \
+          llvm-lipo-18 -create \
             artifacts/altmount-cli-darwin-amd64 \
             artifacts/altmount-cli-darwin-arm64 \
             -output altmount-cli-darwin-universal
+          llvm-lipo-18 altmount-cli-darwin-universal -verify_arch x86_64 arm64
+          chmod +x altmount-cli-darwin-universal
 
           tar -czf "altmount-cli_v${{ inputs.version }}_darwin_universal.tar.gz" altmount-cli-darwin-universal
 
