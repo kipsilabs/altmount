@@ -1030,7 +1030,7 @@ func (p *Parser) fetchAllFirstSegments(ctx context.Context, files []nzbparser.Nz
 	}
 
 	for _, data := range cache {
-		if data == nil || data.File == nil || data.MissingFirstSegment {
+		if data == nil || data.File == nil || data.MissingFirstSegment || data.SkippedFirstSegment {
 			continue
 		}
 
