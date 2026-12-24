@@ -380,7 +380,8 @@ func (s *nativeSonarr) FailContext(ctx context.Context, historyID int64) error {
 
 	// Strangely uses a POST without a payload.
 	req := starr.Request{URI: path.Join("/v5/history", "failed", starr.Str(historyID))}
-	if err := s.PostInto(ctx, req, &output); err != nil {
+	var transport *url.Error
+	if err := s.PostInto(ctx, req, &output); err != nil && (!errors.Is(err, io.EOF) || errors.As(err, &transport)) {
 		return fmt.Errorf("api.Post(%s): %w", &req, err)
 	}
 
