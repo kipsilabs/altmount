@@ -150,3 +150,42 @@ func TestNativeGenericCommandAndHealth(t *testing.T) {
 	require.NoError(t, c.GetInto(context.Background(), starr.Request{URI: "v3/command/1"}, &out))
 	require.NoError(t, c.GetInto(context.Background(), starr.Request{URI: "/health"}, &out))
 }
+
+func TestNativeFailResponses(t *testing.T) {
+	respond := func(status int, body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(body))
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		handler http.HandlerFunc
+		fails   bool
+	}{
+		{"no content", respond(http.StatusNoContent, ""), false},
+		{"empty ok", respond(http.StatusOK, ""), false},
+		{"json body", respond(http.StatusOK, `{}`), false},
+		{"truncated body", respond(http.StatusOK, `{"id":`), true},
+		{"invalid body", respond(http.StatusOK, `<html>`), true},
+		{"rejected", respond(http.StatusNotFound, ""), true},
+		{"dropped connection", func(w http.ResponseWriter, _ *http.Request) {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				_ = conn.Close()
+			}
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(tc.handler)
+			defer srv.Close()
+			client := newNativeSonarr(&starr.Config{URL: srv.URL, Client: srv.Client()})
+			err := client.FailContext(context.Background(), 28612)
+			if tc.fails {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
