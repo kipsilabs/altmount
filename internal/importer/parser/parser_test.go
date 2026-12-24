@@ -229,6 +229,54 @@ func TestFetchAllFirstSegments_MissingSegmentEmitsDebugLog(t *testing.T) {
 	assert.True(t, found, "expected 'missing segment' debug log for segment_id=%q, got: %+v", segID, captured)
 }
 
+func TestFetchAllFirstSegments_EmptyDataWarningSkipsIntentionallySkippedFetch(t *testing.T) {
+	var mu sync.Mutex
+	var warnings []string
+	handler := &parserCaptureLogHandler{onHandle: func(r slog.Record) {
+		if r.Message == "First segment has no data" {
+			mu.Lock()
+			warnings = append(warnings, r.Message)
+			mu.Unlock()
+		}
+	}}
+
+	fp := fakepool.New()
+	// This fetch succeeds with an empty body. It must retain the diagnostic.
+	fp.SetBehavior("empty-body-0", fakepool.SegmentBehavior{Bytes: []byte{}})
+	p := NewParser(newFakeFullPoolManager(fp), testConfigGetter())
+	p.log = slog.New(handler)
+
+	files := []nzbparser.NzbFile{
+		{
+			Filename: "Movie.2020.mkv",
+			Segments: nzbparser.NzbSegments{
+				{Bytes: 10, Number: 1, ID: "skipped-0"},
+				{Bytes: 10, Number: 2, ID: "skipped-1"},
+				{Bytes: 10, Number: 3, ID: "skipped-2"},
+			},
+		},
+		{
+			Filename: "a3f9c1d2e4b5a6f7c8d9e0f1a2b3c4d5.mkv",
+			Segments: nzbparser.NzbSegments{
+				{Bytes: 10, Number: 1, ID: "empty-body-0"},
+				{Bytes: 10, Number: 2, ID: "empty-body-1"},
+				{Bytes: 10, Number: 3, ID: "empty-body-2"},
+			},
+		},
+	}
+
+	cache, _, err := p.fetchAllFirstSegments(context.Background(), files, nil, ParseOptions{})
+	require.NoError(t, err)
+	require.Len(t, cache, 2)
+	assert.True(t, cache[0].SkippedFirstSegment)
+	assert.False(t, cache[1].SkippedFirstSegment)
+	assert.Empty(t, cache[1].RawBytes)
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Len(t, warnings, 1, "only the successful empty-body fetch should warn")
+}
+
 // parserCaptureLogHandler is a minimal slog.Handler for parser tests.
 type parserCaptureLogHandler struct {
 	onHandle func(slog.Record)
