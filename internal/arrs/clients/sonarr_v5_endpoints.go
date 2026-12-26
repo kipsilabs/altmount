@@ -376,12 +376,16 @@ func (s *nativeSonarr) FailContext(ctx context.Context, historyID int64) error {
 		return fmt.Errorf("%w: invalid history ID: %d", starr.ErrRequestError, historyID)
 	}
 
-	var output interface{} // any ok
-
-	// Strangely uses a POST without a payload.
-	req := starr.Request{URI: path.Join("/v5/history", "failed", starr.Str(historyID))}
-	if err := s.PostInto(ctx, req, &output); err != nil {
-		return fmt.Errorf("api.Post(%s): %w", &req, err)
+	// Sonarr v5 returns 204 No Content, so PostInto would try to decode an
+	// empty body as JSON and incorrectly report io.EOF.
+	req := starr.Request{URI: path.Join("/api/v5/history", "failed", starr.Str(historyID))}
+	resp, err := s.Post(ctx, req)
+	if err != nil {
+		return fmt.Errorf("api.Post(%s): %w", &req, sanitizeSonarrError(err))
+	}
+	defer resp.Body.Close()
+	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+		return fmt.Errorf("api.Post(%s): read response body: %w", &req, err)
 	}
 
 	return nil
