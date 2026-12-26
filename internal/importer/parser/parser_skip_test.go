@@ -2,8 +2,11 @@ package parser
 
 import (
 	"context"
+	stderrors "errors"
+	"strings"
 	"testing"
 
+	"github.com/kipsilabs/altmount/internal/errors"
 	"github.com/kipsilabs/altmount/internal/testsupport/fakepool"
 	"github.com/javi11/nntppool/v5"
 	"github.com/javi11/nzbparser"
@@ -143,5 +146,44 @@ func TestParseNzbKeepsFileWhenYencHeaderUnavailable(t *testing.T) {
 	}
 	if got := parsed.Files[0].Segments[0].SegmentSize; got != declaredSize {
 		t.Errorf("segment size = %d, want %d (NZB-declared size preserved)", got, declaredSize)
+	}
+}
+
+// TestParseNzbReportsMissingArticlesWhenEveryFileFails is the regression test for
+// https://github.com/kipsilabs/altmount/issues/1107.
+//
+// When no file survives because its articles are gone from the provider, ParseNzb
+// must say so. It used to return an NZB without files, which ValidateNzb then
+// rejected as "invalid NZB: total size is zero".
+func TestParseNzbReportsMissingArticlesWhenEveryFileFails(t *testing.T) {
+	fp := fakepool.New()
+	fp.SetDefaultBehavior(fakepool.SegmentBehavior{Err: nntppool.ErrArticleNotFound})
+	p := NewParser(newFakeFullPoolManager(fp), stormConfigGetter(4))
+
+	file := func(name string) nzbparser.NzbFile {
+		return nzbparser.NzbFile{
+			Filename: name,
+			Segments: nzbparser.NzbSegments{
+				{Bytes: 720000, Number: 1, ID: name + "-0"},
+				{Bytes: 720000, Number: 2, ID: name + "-1"},
+				{Bytes: 51000, Number: 3, ID: name + "-2"},
+			},
+		}
+	}
+	n := &nzbparser.Nzb{Files: nzbparser.NzbFiles{
+		file("Some.Show.S01E01.1080p.mkv"),
+		file("Some.Show.S01E02.1080p.mkv"),
+		file("Some.Show.S01.1080p.par2"),
+	}}
+
+	_, err := p.ParseNzb(context.Background(), n, "test.nzb", nil, ParseOptions{})
+	if err == nil {
+		t.Fatal("ParseNzb error = nil, want the missing articles reported")
+	}
+	if !errors.IsNonRetryable(err) || !stderrors.Is(err, nntppool.ErrArticleNotFound) {
+		t.Errorf("err = %v, want a non-retryable error wrapping ErrArticleNotFound", err)
+	}
+	if !strings.Contains(err.Error(), "articles are missing in your providers") {
+		t.Errorf("err = %q, want it to name the missing articles", err)
 	}
 }

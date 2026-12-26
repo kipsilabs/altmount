@@ -322,6 +322,29 @@ func TestImportBattery_MissingSegments_FastFail(t *testing.T) {
 	}
 }
 
+// TestImportBattery_DeadVideoReleaseNamesMissingArticles verifies that a release
+// whose articles are all gone fails with that reason, not as a malformed NZB
+// (issue #1107). The probe's few sampled misses are within the default
+// acceptable-missing threshold of a file this long, so the import reaches the parser.
+func TestImportBattery_DeadVideoReleaseNamesMissingArticles(t *testing.T) {
+	env := newBatteryEnv(t)
+	env.client.SetDefaultBehavior(fakepool.SegmentBehavior{Err: nntppool.ErrArticleNotFound})
+
+	segs := make([]nzbbuild.Segment, 4000)
+	for i := range segs {
+		segs[i] = nzbbuild.Segment{ID: fmt.Sprintf("dead-%04d@battery", i), Bytes: 720_000}
+	}
+	nzb := nzbbuild.Build(
+		nzbbuild.File{Subject: "Movie.2024.1080p.mkv", Segments: segs},
+		nzbbuild.File{Subject: "Movie.2024.1080p.par2", Segments: []nzbbuild.Segment{{ID: "dead-par2@battery", Bytes: 10_000}}},
+	)
+
+	_, _, err := env.runImport(nzb, "Movie.2024.1080p")
+	if !errors.Is(err, nntppool.ErrArticleNotFound) {
+		t.Fatalf("err = %v, want it to wrap ErrArticleNotFound", err)
+	}
+}
+
 // TestImportBattery_RarSinglePart verifies import of a single-volume RAR archive.
 // The inner file must be registered in the metadata service with the correct size.
 func TestImportBattery_RarSinglePart(t *testing.T) {
