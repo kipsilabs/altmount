@@ -759,8 +759,14 @@ func (hc *HealthChecker) notifyVFSDirs(dirs []string, forgetOnly bool) {
 // notifyRcloneVFS notifies rclone VFS about a file status change (async, non-blocking)
 func (hc *HealthChecker) notifyRcloneVFS(filePath string, event HealthEvent) {
 	switch event.Type {
-	case EventTypeFileHealthy, EventTypeFileCorrupted:
+	case EventTypeFileHealthy:
 		hc.NotifyRcloneVFS(filePath)
+	case EventTypeFileCorrupted:
+		// Corrupted files may have just been moved to corrupted_metadata/ or deleted
+		// (and their now-empty release directory cleaned up), so an eager vfs/refresh
+		// fails with "file does not exist" and unnecessarily re-lists the parent
+		// directory. Forget drops stale VFS entries lazily without touching ancestors.
+		hc.NotifyRcloneVFSForget(filePath)
 	default:
 		return
 	}

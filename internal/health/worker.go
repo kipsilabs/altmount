@@ -846,6 +846,7 @@ func (hw *HealthWorker) deleteCorruptedFile(ctx context.Context, fh *database.Fi
 			slog.ErrorContext(ctx, "Failed to delete corrupted file", "file_path", fh.FilePath, "error", err)
 			return err
 		}
+		hw.NotifyRcloneVFSForget(fh.FilePath)
 		if err := hw.healthRepo.DeleteHealthRecord(ctx, fh.FilePath); err != nil {
 			slog.ErrorContext(ctx, "Failed to delete health record for deleted corrupted file", "file_path", fh.FilePath, "error", err)
 		}
