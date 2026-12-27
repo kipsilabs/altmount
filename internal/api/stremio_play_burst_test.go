@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kipsilabs/altmount/internal/database"
+	"github.com/kipsilabs/altmount/internal/importer"
 )
 
 // The fallback list can repeat a release (Prowlarr exposes the same GUID behind
@@ -351,4 +354,29 @@ func TestStremioPlayFallbackSkipsKnownFailedCandidate(t *testing.T) {
 		"the known-dead fallback must be skipped before it is attempted")
 	assert.True(t, s.server.stremioFailures.Has(sanitizeFilename(liveTitle), time.Hour),
 		"the live fallback after the dead one must be attempted")
+}
+
+// Prowlarr returns a different download URL for every query.
+func TestStremioConcurrentPlaysFetchReleaseOnceAcrossURLs(t *testing.T) {
+	s := newExpiredPlayServer(t)
+	s.server.importerService = &importer.Service{}
+	var fetches atomic.Int32
+	prowlarr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fetches.Add(1)
+		time.Sleep(500 * time.Millisecond) // keep the plays overlapping
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer prowlarr.Close()
+	cfg := s.server.configManager.GetConfig()
+	cfg.Stremio.Prowlarr.Host = prowlarr.URL
+
+	var plays sync.WaitGroup
+	for _, link := range []string{"/a", "/b"} {
+		plays.Go(func() {
+			cand := stremioPlayCandidate{DownloadURL: prowlarr.URL + link, GUID: "guid"}
+			_, _ = s.server.enqueueStremioRelease(s.ctx, cfg, cand, "movie", "tt123", nil)
+		})
+	}
+	plays.Wait()
+	assert.EqualValues(t, 1, fetches.Load())
 }

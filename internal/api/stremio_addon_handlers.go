@@ -2307,12 +2307,12 @@ func (s *Server) enqueueStremioRelease(
 		return v, err
 	}
 
-	// The group key includes the release key: concurrent plays of the same
+	// The group key includes the release token: concurrent plays of the same
 	// release share one download, while two different releases for the same
 	// content never share a queue item.
 	groupKey := contentKey
 	if groupKey != "" {
-		groupKey += "|" + releaseKey
+		groupKey += "|" + releaseToken
 	}
 	var v interface{}
 	var err error
