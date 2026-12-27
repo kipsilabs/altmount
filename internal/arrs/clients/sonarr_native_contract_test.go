@@ -51,7 +51,8 @@ func TestNativeEndpointParity(t *testing.T) {
 			_, e := c.GetHistoryPageContext(ctx, p)
 			return e
 		}},
-		{name: "fail", method: "POST", path: "/history/failed/1", response: `{}`, call: func(c SonarrClient) error { return c.FailContext(ctx, 1) }},
+		// Sonarr v5 acknowledges failed history records with 204 No Content.
+		{name: "fail", method: "POST", path: "/history/failed/1", call: func(c SonarrClient) error { return c.FailContext(ctx, 1) }},
 		{name: "monitor", method: "PUT", path: "/episode/monitor", body: map[string]any{"episodeIds": []any{float64(1), float64(2)}, "monitored": false}, response: `[]`, call: func(c SonarrClient) error { _, e := c.MonitorEpisodeContext(ctx, []int64{1, 2}, false); return e }},
 		{name: "delete file", method: "DELETE", path: "/episodefile/1", call: func(c SonarrClient) error { return c.DeleteEpisodeFileContext(ctx, 1) }},
 		{name: "connections", method: "GET", path: "/connection", response: `[]`, call: func(c SonarrClient) error { _, e := c.GetNotificationsContext(ctx); return e }},
