@@ -2,10 +2,12 @@ package stremio
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/kipsilabs/altmount/internal/newsnab"
@@ -490,4 +492,19 @@ func TestSearch_Movie_EmptyIDResult_FallsBackToKeywordQuery(t *testing.T) {
 	require.NotEqual(t, -1, imdbIdx, "identifier query must have been issued first")
 	require.NotEqual(t, -1, keywordIdx, "keyword fallback query must have been issued")
 	assert.Greater(t, keywordIdx, imdbIdx, "keyword fallback must follow the empty identifier query")
+}
+
+func TestSearch_ProwlarrURLChangesPerQuery_ListsReleaseOnce(t *testing.T) {
+	var queries atomic.Int32
+	sc := newProwlarrTestCoordinator(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `[{"title":"Example.Show.S01E05.1080p","guid":"guid-1","downloadUrl":"https://prowlarr.example/download?link=%d","protocol":"usenet"}]`, queries.Add(1))
+	})
+
+	releases, err := sc.Search(context.Background(), SearchParams{
+		Type: "series", IMDBID: "tt1234567", TVDBID: "7654321", Season: 1, Episode: 5,
+	})
+	require.NoError(t, err)
+	require.EqualValues(t, 2, queries.Load())
+	require.Len(t, releases, 1)
 }

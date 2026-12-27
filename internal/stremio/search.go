@@ -358,7 +358,8 @@ func dedupeResults(aggregated []SearchResult) []SearchResult {
 			}
 			seenURLs[res.DownloadURL] = struct{}{}
 		}
-		identity := res.Source + "|" + res.IndexerID + "|" + res.GUID + "|" + res.DownloadURL
+		// No DownloadURL: Prowlarr returns a different one for every query.
+		identity := fmt.Sprintf("%s|%s|%s|%s|%d", res.Source, res.IndexerID, res.GUID, res.Title, res.Size)
 		if _, exists := seenReleases[identity]; exists {
 			continue
 		}
