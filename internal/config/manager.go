@@ -906,6 +906,23 @@ type ProviderConfig struct {
 	AccountExpirationDate string     `yaml:"account_expiration_date" mapstructure:"account_expiration_date" json:"account_expiration_date,omitempty"`
 }
 
+// UnmarshalYAML also accepts a last_speed_test_time that has a space between
+// the date and the time (as PyYAML writes it), which yaml.v3 rejects when the
+// timestamp has a zone.
+func (p *ProviderConfig) UnmarshalYAML(node *yaml.Node) error {
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		if node.Content[i].Value != "last_speed_test_time" {
+			continue
+		}
+		v := strings.Replace(node.Content[i+1].Value, " ", "T", 1)
+		if _, err := time.Parse(time.RFC3339Nano, v); err == nil {
+			node.Content[i+1].Value = v
+		}
+	}
+	type plain ProviderConfig
+	return node.Decode((*plain)(p))
+}
+
 // SABnzbdConfig represents SABnzbd-compatible API configuration
 type SABnzbdConfig struct {
 	Enabled               *bool             `yaml:"enabled" mapstructure:"enabled" json:"enabled"`
