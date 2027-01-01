@@ -424,12 +424,22 @@ func (p *Parser) ParseNzb(ctx context.Context, n *nzbparser.Nzb, nzbPath string,
 
 	// Check for errors and collect valid results
 	var parsedFiles []*ParsedFile
+	var missingErr error
 	for _, result := range results {
 		if result.err != nil {
 			slog.InfoContext(ctx, "Failed to parse file", "error", result.err)
+			if missingErr == nil && stderrors.Is(result.err, nntppool.ErrArticleNotFound) {
+				missingErr = result.err
+			}
 			continue
 		}
 		parsedFiles = append(parsedFiles, result.parsedFile)
+	}
+
+	// Report the missing articles here: without any file left, ValidateNzb would
+	// reject the NZB as malformed ("total size is zero").
+	if len(parsedFiles) == 0 && missingErr != nil {
+		return nil, errors.NewNonRetryableError("NZB file contains no usable files because articles are missing in your providers", missingErr)
 	}
 
 	// Check if all files are PAR2 files - indicates missing segments
