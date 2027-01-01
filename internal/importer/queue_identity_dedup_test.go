@@ -590,6 +590,36 @@ func TestBackfillContentIdentitiesRecomputesFromStore(t *testing.T) {
 	require.Equal(t, current, got, "the store must reproduce the raw NZB's identity")
 }
 
+func TestTrimmedStoreBackfillKeepsRawAdmissionIdentity(t *testing.T) {
+	s, dir := newDedupTestService(t)
+	s.metadataService = metadata.NewMetadataService(filepath.Join(dir, "metadata"))
+	ctx := context.Background()
+	path := writeNzb(t, filepath.Join(dir, "uploads"), "Overposted.nzb",
+		nzbWithSegmentBytes("movie.mkv", 100, "real-1", "real-2", "dead-tail"))
+	item, err := s.AddToQueue(ctx, path, nil, nil, nil, nil, nil, nil)
+	require.NoError(t, err)
+	n, err := nzbparser.Parse(strings.NewReader(nzbWithSegmentBytes("movie.mkv", 100, "real-1", "real-2", "dead-tail")))
+	require.NoError(t, err)
+	size, identity, err := analyzeParsedNzb(n)
+	require.NoError(t, err)
+	require.Equal(t, identity, *item.ContentIdentity)
+	n.Files[0].Segments = n.Files[0].Segments[:2]
+	store, _ := metadata.BuildStore(n)
+	_, trimmedIdentity := analyzeNzbStoreForQueue(store)
+	require.NotEqual(t, trimmedIdentity, identity)
+	store.AdmissionIdentity, store.AdmissionSize = identity, size
+
+	storeRef := nzbStoreRef(dir, item.Category, item.ID, item.NzbPath)
+	require.NoError(t, s.metadataService.Store().WriteStore(storeRef, store))
+	completeWithStorage(t, s, item, filepath.Join(dir, "complete", "Overposted"))
+	require.NoError(t, os.Remove(item.NzbPath))
+	require.NoError(t, s.database.Repository.SetContentIdentity(ctx, item.ID, "legacy"))
+	s.backfillContentIdentities(ctx)
+	got, err := s.database.Repository.GetContentIdentity(ctx, item.ID)
+	require.NoError(t, err)
+	require.Equal(t, identity, got)
+}
+
 // TestBackfillKeepsIdentityWhenMaterialIsGone covers the skip path: a row whose
 // raw NZB and store are both unavailable keeps its old identity. The
 // name-recovery rule still treats it as identity-bearing, so nothing is relaxed
