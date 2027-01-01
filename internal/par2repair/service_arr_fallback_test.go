@@ -168,3 +168,60 @@ func TestServiceFailedNzbRepairDoesNotQueueArrReplacement(t *testing.T) {
 		require.NotEmpty(t, failed.reason)
 	}
 }
+
+func TestServiceUnmappedHolesPreservesDegradedSchedule(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.NewDB(database.Config{DatabasePath: filepath.Join(t.TempDir(), "repair.db")})
+	require.NoError(t, err)
+	t.Cleanup(func() { db.Close() })
+	health := database.NewHealthRepository(db.Connection(), database.DialectSQLite)
+	repo := database.NewPar2RepairRepository(db.Connection(), database.DialectSQLite)
+	s := testService(t, repo, true)
+	meta := &noOpRepairMetadata{
+		files: map[string]string{"unchanged.mkv": "old-hole", "changed.mkv": "new-hole"},
+	}
+	s.meta = meta
+	s.SetHealthStore(health)
+
+	next := time.Now().UTC().Truncate(time.Second).Add(90 * 24 * time.Hour)
+	for path := range meta.files {
+		require.NoError(t, health.UpdateFileHealthScheduled(ctx, path, database.HealthStatusDegraded, nil, nil, nil, false, next))
+		s.Enqueue(ctx, path, "")
+	}
+	s.execute = func(context.Context, *database.Par2RepairJob) error {
+		return &unmappedRepairHoles{deadIDs: map[string]bool{"old-hole": true}}
+	}
+	require.True(t, s.runNext(ctx))
+	unchanged, err := health.GetFileHealth(ctx, "unchanged.mkv")
+	require.NoError(t, err)
+	var scheduled time.Time
+	require.NoError(t, db.Connection().QueryRowContext(ctx, `SELECT scheduled_check_at FROM file_health WHERE file_path = ?`, "unchanged.mkv").Scan(&scheduled))
+	require.True(t, next.Equal(scheduled))
+	require.Equal(t, database.HealthStatusDegraded, unchanged.Status)
+	require.NotNil(t, unchanged.LastError)
+
+	changed, err := health.GetFileHealth(ctx, "changed.mkv")
+	require.NoError(t, err)
+	require.NoError(t, db.Connection().QueryRowContext(ctx, `SELECT scheduled_check_at FROM file_health WHERE file_path = ?`, "changed.mkv").Scan(&scheduled))
+	require.True(t, scheduled.Before(next))
+	require.Equal(t, database.HealthStatusDegraded, changed.Status)
+	due, err := health.GetUnhealthyFiles(ctx, 10, "NONE", "", 3)
+	require.NoError(t, err)
+	require.Len(t, due, 1)
+	require.Equal(t, "changed.mkv", due[0].FilePath)
+	require.Empty(t, meta.statusCalls)
+	require.False(t, s.runNext(ctx))
+}
+
+type noOpRepairMetadata struct {
+	recordingMeta
+	files map[string]string
+}
+
+func (m *noOpRepairMetadata) ReadFileMetadata(path string) (*metapb.FileMetadata, error) {
+	return &metapb.FileMetadata{
+		StoreRef:    "shared",
+		SegmentData: []*metapb.SegmentData{{Id: m.files[path]}},
+		KnownHoles:  []*metapb.HoleRun{{StartSegment: 0, Count: 1}},
+	}, nil
+}

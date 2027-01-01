@@ -1042,6 +1042,9 @@ func (proc *Processor) preParseFastFail(ctx context.Context, n *nzbparser.Nzb, c
 // point.
 type DeferredRepairError struct {
 	FirstMissingSegmentID string
+	ArchiveError          error
+	ArchiveIdentity       string
+	KnownMissing          bool
 }
 
 func (e *DeferredRepairError) Error() string { return ErrDeferredForRepair.Error() }
@@ -1602,8 +1605,11 @@ func (proc *Processor) ProcessNzbFile(ctx context.Context, filePath, relativePat
 		// not article damage) or proves unrepairable.
 		proc.log.InfoContext(ctx, "Deferring import: archive analysis hit damaged or missing article data, queueing PAR2 verify sweep",
 			"file_path", filePath, "error", err)
-		proc.queueNzbRepair(ctx, filePath, "")
-		return result, writtenPaths, &DeferredRepairError{}
+		return result, writtenPaths, &DeferredRepairError{
+			ArchiveError:    err,
+			ArchiveIdentity: parsed.Store.GetAdmissionIdentity(),
+			KnownMissing:    shouldDeferMissingArchive(err, repairEnabled, hasPar2),
+		}
 	} else if errors.Is(err, nntppool.ErrArticleNotFound) {
 		return result, writtenPaths, ErrArticlesNotFound
 	}

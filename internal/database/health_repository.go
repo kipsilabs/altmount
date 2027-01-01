@@ -110,6 +110,26 @@ func (r *HealthRepository) RecordPar2RepairFailure(ctx context.Context, filePath
 	return nil
 }
 
+// RecordDegradedPar2Noop preserves a degraded verdict when planning did not
+// cover its holes. Check sooner if the repair had stale evidence.
+func (r *HealthRepository) RecordDegradedPar2Noop(ctx context.Context, filePath, reason string, recheck bool) (bool, error) {
+	result, err := r.db.ExecContext(ctx, `
+		UPDATE file_health
+		SET last_error = CASE
+		        WHEN COALESCE(last_error, '') = '' THEN ?
+		        WHEN last_error LIKE '%' || ? || '%' THEN last_error
+		        ELSE last_error || ' (' || ? || ')' END,
+		    updated_at = datetime('now'),
+		    scheduled_check_at = CASE WHEN ? THEN datetime('now') ELSE scheduled_check_at END
+		WHERE file_path = ? AND status = 'degraded'
+	`, reason, reason, reason, recheck, normalizeHealthPath(filePath))
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n > 0, err
+}
+
 // UpdateFileHealthScheduled is like UpdateFileHealth but uses an explicit scheduledAt time
 // instead of datetime('now') for the scheduled_check_at column.
 func (r *HealthRepository) UpdateFileHealthScheduled(ctx context.Context, filePath string, status HealthStatus, errorMessage *string, sourceNzbPath *string, errorDetails *string, noRetry bool, scheduledAt time.Time) error {

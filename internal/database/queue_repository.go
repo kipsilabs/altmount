@@ -592,7 +592,70 @@ func (r *QueueRepository) ClaimNextQueueItem(ctx context.Context) (*ImportQueueI
 	return claimedItem, nil
 }
 
-// UpdateQueueItemStatus updates the status of a queue item
+// ErrArchiveRepairRepeated reports that the same analysis failed again
+// without newly confirmed missing articles.
+var ErrArchiveRepairRepeated = errors.New("archive analysis still fails after PAR2 repair")
+
+// ParkArchiveRepair records a failed analysis and queues repair in one
+// transaction. An identical failure after repair needs fresh damage evidence.
+func (r *QueueRepository) ParkArchiveRepair(ctx context.Context, id int64, path, archiveError, message string, knownMissing bool) (bool, error) {
+	var parked bool
+	err := r.withQueueTransaction(ctx, func(tx *QueueRepository) error {
+		result, err := tx.db.ExecContext(ctx, `
+			UPDATE import_queue
+			SET status = ?, error_message = ?, archive_repair_error = ?, updated_at = ?
+			WHERE id = ? AND nzb_path = ? AND status = ?
+			  AND (archive_repair_error IS NULL OR archive_repair_error <> ? OR ?)
+		`, QueueStatusWaitingRepair, message, archiveError, time.Now(), id, path, QueueStatusProcessing, archiveError, knownMissing)
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			var repeated bool
+			err := tx.db.QueryRowContext(ctx, `
+				SELECT EXISTS (SELECT 1 FROM import_queue
+					WHERE id = ? AND nzb_path = ? AND status = ? AND archive_repair_error = ?)
+			`, id, path, QueueStatusProcessing, archiveError).Scan(&repeated)
+			if err == nil && repeated && !knownMissing {
+				return ErrArchiveRepairRepeated
+			}
+			return err
+		}
+		if _, err := enqueueNzbRepair(ctx, tx.db, path, ""); err != nil {
+			return err
+		}
+		parked = true
+		return nil
+	})
+	return parked && err == nil, err
+}
+
+// ResumeAfterPar2Repair retires the successful job before the import can
+// claim the row and potentially queue another repair for new damage.
+func (r *QueueRepository) ResumeAfterPar2Repair(ctx context.Context, path string, jobID int64) error {
+	return r.withQueueTransaction(ctx, func(tx *QueueRepository) error {
+		result, err := tx.db.ExecContext(ctx, `DELETE FROM par2_repair_jobs WHERE id = ? AND nzb_path = ?`, jobID, path)
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err != nil || n == 0 {
+			return err
+		}
+		_, err = tx.db.ExecContext(ctx, `
+			UPDATE import_queue
+			SET status = ?, started_at = NULL, completed_at = NULL, error_message = NULL, retry_count = 0, updated_at = ?
+			WHERE nzb_path = ? AND status = ?
+		`, QueueStatusPending, time.Now(), path, QueueStatusWaitingRepair)
+		return err
+	})
+}
+
+// UpdateQueueItemStatus updates the status of a queue item.
 func (r *QueueRepository) UpdateQueueItemStatus(ctx context.Context, id int64, status QueueStatus, errorMessage *string) error {
 	now := time.Now()
 	var query string

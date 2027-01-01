@@ -131,6 +131,9 @@ func Resolve(
 	}
 
 	plan, err := BuildPlan(idx, files, caps)
+	if errors.Is(err, ErrNothingToRepair) && len(dead) > 0 {
+		return nil, &unmappedRepairHoles{deadIDs: dead}
+	}
 	if err != nil {
 		return nil, err
 	}

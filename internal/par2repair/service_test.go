@@ -186,6 +186,10 @@ type recordingHealth struct {
 	calls []healthCall
 }
 
+func (h *recordingHealth) RecordDegradedPar2Noop(context.Context, string, string, bool) (bool, error) {
+	return false, nil
+}
+
 func (h *recordingHealth) RecordPar2RepairFailure(ctx context.Context, filePath, reason string) error {
 	return h.UpdateFileHealth(ctx, filePath, database.HealthStatusCorrupted, &reason, nil, nil, false)
 }
@@ -503,7 +507,7 @@ type recordingResumer struct {
 	failed  []struct{ nzb, reason string }
 }
 
-func (r *recordingResumer) ResumeWaitingRepair(_ context.Context, nzbPath string) error {
+func (r *recordingResumer) ResumeWaitingRepair(_ context.Context, nzbPath string, _ int64) error {
 	r.resumed = append(r.resumed, nzbPath)
 	return nil
 }

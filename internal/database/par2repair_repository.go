@@ -242,6 +242,10 @@ func nullableString(s sql.NullString) any {
 // EnqueueNzb inserts a pending NZB-mode job — a repair for a release that was
 // never imported, planned straight from the NZB. Dedup is per NZB path.
 func (r *Par2RepairRepository) EnqueueNzb(ctx context.Context, nzbPath string, failingSegmentID string) (bool, error) {
+	return enqueueNzbRepair(ctx, r.db, nzbPath, failingSegmentID)
+}
+
+func enqueueNzbRepair(ctx context.Context, db DBQuerier, nzbPath, failingSegmentID string) (bool, error) {
 	if nzbPath == "" {
 		return false, errors.New("par2repair: empty nzb path")
 	}
@@ -249,7 +253,7 @@ func (r *Par2RepairRepository) EnqueueNzb(ctx context.Context, nzbPath string, f
 	if failingSegmentID != "" {
 		segID = failingSegmentID
 	}
-	res, err := r.db.ExecContext(ctx, `
+	res, err := db.ExecContext(ctx, `
 		INSERT INTO par2_repair_jobs (file_path, nzb_path, status, failing_segment_id)
 		SELECT '', ?, 'pending', ?
 		WHERE NOT EXISTS (
