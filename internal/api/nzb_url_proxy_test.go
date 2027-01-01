@@ -1,19 +1,26 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/gofiber/fiber/v2"
+	"github.com/kipsilabs/altmount/internal/arrs"
 	"github.com/kipsilabs/altmount/internal/auth"
 	"github.com/kipsilabs/altmount/internal/config"
 	"github.com/kipsilabs/altmount/internal/database"
+	"github.com/kipsilabs/altmount/internal/importer"
+	"github.com/kipsilabs/altmount/internal/metadata"
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/require"
 )
@@ -85,4 +92,76 @@ func TestSABnzbdAddUrlFetchesThroughProxy(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.EqualValues(t, 1, hits.Load(), "addurl fetch must go through the configured proxy")
+}
+
+func TestSABnzbdUploadOnlyRejectsURLAndAcceptsFile(t *testing.T) {
+	ctx := context.Background()
+	var upstreamHits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits.Add(1)
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	t.Cleanup(upstream.Close)
+	dir := t.TempDir()
+	t.Setenv("TMPDIR", dir)
+	cfg := config.DefaultConfig()
+	cfg.Database.Path = filepath.Join(dir, "db.sqlite")
+	cfg.Metadata.RootPath = filepath.Join(dir, "metadata")
+	cfg.SABnzbd.Enabled = boolPtr(true)
+	cfg.SABnzbd.DisableAddURL = true
+	cfg.API.KeyOverride = "12345678901234567890123456789012"
+	require.True(t, ToConfigAPIResponse(cfg, "").SABnzbd.DisableAddURL)
+	db, err := database.NewDB(database.Config{DatabasePath: cfg.Database.Path})
+	require.NoError(t, err)
+	t.Cleanup(func() { db.Close() })
+	cfgManager := &mockConfigManager{cfg: cfg}
+	importerService, err := importer.NewService(importer.ServiceConfig{}, metadata.NewMetadataService(cfg.Metadata.RootPath), db, nil, nil, cfgManager.GetConfig, nil, nil, nil)
+	require.NoError(t, err)
+	users := database.NewUserRepository(db.Connection(), database.DialectSQLite)
+	require.NoError(t, users.CreateUser(ctx, &database.User{
+		UserID: "test-admin", Provider: "local", APIKey: &cfg.API.KeyOverride, IsAdmin: true,
+	}))
+	repo := database.NewRepository(db.Connection(), database.DialectSQLite)
+	server := &Server{
+		configManager:   cfgManager,
+		importerService: importerService,
+		queueRepo:       repo,
+		userRepo:        users,
+		arrsService:     arrs.NewService(cfgManager.GetConfig, cfgManager, users, repo),
+	}
+	app := fiber.New()
+	app.All("/sabnzbd/api", server.handleSABnzbd)
+
+	endpoint := "/sabnzbd/api?apikey=" + cfg.API.KeyOverride
+	resp, err := app.Test(httptest.NewRequest(http.MethodGet, endpoint+"&mode=addurl&name="+url.QueryEscape(upstream.URL+"/a.nzb?key=secret-fixture")+
+		"&ma_username="+url.QueryEscape(upstream.URL)+"&ma_password=test-key", nil))
+	require.NoError(t, err)
+	t.Cleanup(func() { resp.Body.Close() })
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Contains(t, string(body), "URL downloads are disabled")
+	require.NotContains(t, string(body), "secret-fixture")
+	var count int
+	require.NoError(t, db.Connection().QueryRowContext(ctx, "SELECT COUNT(*) FROM import_queue").Scan(&count))
+	require.Zero(t, count)
+
+	var data bytes.Buffer
+	form := multipart.NewWriter(&data)
+	file, err := form.CreateFormFile("nzbfile", "upload-only.nzb")
+	require.NoError(t, err)
+	_, err = io.WriteString(file, `<nzb><file subject="payload.mkv" poster="test" date="1"><groups><group>alt.test</group></groups><segments><segment bytes="100" number="1">synthetic@example</segment></segments></file></nzb>`)
+	require.NoError(t, err)
+	require.NoError(t, form.Close())
+	req := httptest.NewRequest(http.MethodPost, endpoint+"&mode=addfile", &data)
+	req.Header.Set("Content-Type", form.FormDataContentType())
+	upload, err := app.Test(req)
+	require.NoError(t, err)
+	t.Cleanup(func() { upload.Body.Close() })
+	body, err = io.ReadAll(upload.Body)
+	require.NoError(t, err)
+	require.Contains(t, string(body), `"status":true`)
+	require.NoError(t, db.Connection().QueryRowContext(ctx, "SELECT COUNT(*) FROM import_queue").Scan(&count))
+	require.Equal(t, 1, count)
+	require.Zero(t, upstreamHits.Load())
 }

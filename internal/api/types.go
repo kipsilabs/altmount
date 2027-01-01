@@ -178,6 +178,7 @@ type ImportAPIResponse struct {
 
 // SABnzbdAPIResponse sanitizes SABnzbd config for API responses
 type SABnzbdAPIResponse struct {
+	DisableAddURL            bool                     `json:"disable_add_url"`
 	Enabled                  bool                     `json:"enabled"`
 	CompleteDir              string                   `json:"complete_dir"`
 	DownloadClientBaseURL    string                   `json:"download_client_base_url"`
@@ -421,6 +422,7 @@ func ToConfigAPIResponse(cfg *config.Config, apiKey string) *ConfigAPIResponse {
 		Categories:               cfg.SABnzbd.Categories,
 		HistoryRetentionMinutes:  cfg.SABnzbd.HistoryRetentionMinutes,
 		DeleteGuardMaxFolders:    cfg.SABnzbd.DeleteGuardMaxFolders,
+		DisableAddURL:            cfg.SABnzbd.DisableAddURL,
 		DeleteGuardWindowMinutes: cfg.SABnzbd.DeleteGuardWindowMinutes,
 		FallbackHost:             cfg.SABnzbd.FallbackHost,
 		FallbackAPIKey:           fallbackAPIKey,

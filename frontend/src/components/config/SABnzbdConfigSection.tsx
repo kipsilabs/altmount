@@ -196,6 +196,17 @@ export function SABnzbdConfigSection({
 
 				{formData.enabled && (
 					<>
+						<label className="label cursor-pointer justify-start gap-3">
+							<input
+								type="checkbox"
+								className="toggle toggle-primary"
+								checked={formData.disable_add_url ?? false}
+								disabled={isReadOnly}
+								onChange={(e) => updateFormData({ disable_add_url: e.target.checked })}
+							/>
+							Require NZB file uploads (disable addurl)
+						</label>
+
 						{/* Basic Paths */}
 						<div className="fade-in slide-in-from-top-2 animate-in space-y-6 rounded-2xl border-2 border-base-300/80 bg-base-200/60 p-6">
 							<div className="flex items-center gap-2">

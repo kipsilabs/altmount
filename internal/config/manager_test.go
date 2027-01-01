@@ -542,3 +542,28 @@ func TestPar2RepairArrFirstDefaultsOn(t *testing.T) {
 	assert.NotNil(t, cfg.Par2Repair.ArrFirst)
 	assert.True(t, *cfg.Par2Repair.ArrFirst)
 }
+
+func TestSABnzbdUploadOnlyPersistsAndDefaultsOff(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("sabnzbd:\n  enabled: true\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SABnzbd.DisableAddURL {
+		t.Fatal("omitting disable_add_url must allow addurl")
+	}
+	cfg.SABnzbd.DisableAddURL = true
+	if err := NewManager(cfg, path).SaveConfig(); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.SABnzbd.DisableAddURL {
+		t.Fatal("disable_add_url was lost after save and reload")
+	}
+}

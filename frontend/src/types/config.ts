@@ -352,6 +352,7 @@ export interface PipelineTuneResponse {
 
 // SABnzbd configuration
 export interface SABnzbdConfig {
+	disable_add_url?: boolean;
 	enabled: boolean;
 	complete_dir: string;
 	download_client_base_url?: string;

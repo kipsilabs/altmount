@@ -928,6 +928,7 @@ func (p *ProviderConfig) UnmarshalYAML(node *yaml.Node) error {
 
 // SABnzbdConfig represents SABnzbd-compatible API configuration
 type SABnzbdConfig struct {
+	DisableAddURL         bool              `yaml:"disable_add_url" mapstructure:"disable_add_url" json:"disable_add_url"`
 	Enabled               *bool             `yaml:"enabled" mapstructure:"enabled" json:"enabled"`
 	CompleteDir           string            `yaml:"complete_dir" mapstructure:"complete_dir" json:"complete_dir"`
 	DownloadClientBaseURL string            `yaml:"download_client_base_url" mapstructure:"download_client_base_url" json:"download_client_base_url,omitempty"`
