@@ -741,10 +741,12 @@ func (x *FileMetadata) GetHoleProviderFingerprint() string {
 // NzbStore is the complete original NZB for a release, stored zstd-compressed at
 // the (renamed) source_nzb_path. Single source of truth for streaming + NZB regen.
 type NzbStore struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Files         []*NzbFileEntry        `protobuf:"bytes,1,rep,name=files,proto3" json:"files,omitempty"` // original <file>s, in NZB order
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	Files             []*NzbFileEntry        `protobuf:"bytes,1,rep,name=files,proto3" json:"files,omitempty"`                                                  // playback <file>s, in NZB order
+	AdmissionIdentity string                 `protobuf:"bytes,2,opt,name=admission_identity,json=admissionIdentity,proto3" json:"admission_identity,omitempty"` // local raw NZB fingerprint before trimming or placeholders
+	AdmissionSize     int64                  `protobuf:"varint,3,opt,name=admission_size,json=admissionSize,proto3" json:"admission_size,omitempty"`            // raw NZB payload size used for admission
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *NzbStore) Reset() {
@@ -782,6 +784,20 @@ func (x *NzbStore) GetFiles() []*NzbFileEntry {
 		return x.Files
 	}
 	return nil
+}
+
+func (x *NzbStore) GetAdmissionIdentity() string {
+	if x != nil {
+		return x.AdmissionIdentity
+	}
+	return ""
+}
+
+func (x *NzbStore) GetAdmissionSize() int64 {
+	if x != nil {
+		return x.AdmissionSize
+	}
+	return 0
 }
 
 type NzbFileEntry struct {
@@ -1117,9 +1133,11 @@ const file_metadata_proto_rawDesc = "" +
 	"\vknown_holes\x18\x15 \x03(\v2\x11.metadata.HoleRunR\n" +
 	"knownHoles\x12+\n" +
 	"\x11original_filename\x18\x17 \x01(\tR\x10originalFilename\x12:\n" +
-	"\x19hole_provider_fingerprint\x18\x16 \x01(\tR\x17holeProviderFingerprint\"8\n" +
+	"\x19hole_provider_fingerprint\x18\x16 \x01(\tR\x17holeProviderFingerprint\"\x8e\x01\n" +
 	"\bNzbStore\x12,\n" +
-	"\x05files\x18\x01 \x03(\v2\x16.metadata.NzbFileEntryR\x05files\"\x9a\x01\n" +
+	"\x05files\x18\x01 \x03(\v2\x16.metadata.NzbFileEntryR\x05files\x12-\n" +
+	"\x12admission_identity\x18\x02 \x01(\tR\x11admissionIdentity\x12%\n" +
+	"\x0eadmission_size\x18\x03 \x01(\x03R\radmissionSize\"\x9a\x01\n" +
 	"\fNzbFileEntry\x12\x18\n" +
 	"\asubject\x18\x01 \x01(\tR\asubject\x12\x16\n" +
 	"\x06poster\x18\x02 \x01(\tR\x06poster\x12\x12\n" +

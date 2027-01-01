@@ -126,7 +126,9 @@ message FileMetadata {
 // NzbStore is the complete original NZB for a release, stored zstd-compressed at
 // the (renamed) source_nzb_path. Single source of truth for streaming + NZB regen.
 message NzbStore {
-  repeated NzbFileEntry files = 1; // original <file>s, in NZB order
+  repeated NzbFileEntry files = 1; // playback <file>s, in NZB order
+  string admission_identity = 2;  // local raw NZB fingerprint before trimming or placeholders
+  int64 admission_size = 3;       // raw NZB payload size used for admission
 }
 
 message NzbFileEntry {

@@ -104,7 +104,8 @@ type Server struct {
 	stremioFailures *stremioFailureCache
 	// stremioListings serves repeated successful indexer listings from memory
 	// for stremio.search_cache_ttl_seconds.
-	stremioListings *stremio.ListingCache
+	stremioListings     *stremio.ListingCache
+	stremioMovieAliases seriesMetadataCache[[]string]
 }
 
 // NewServer creates a new API server that can optionally register routes on the provided mux (for backwards compatibility)

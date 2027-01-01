@@ -223,6 +223,7 @@ mount_path: '' # WebDAV mount path, Example: '/mnt/remotes/altmount' or '/mnt/un
 # SABnzbd-compatible API configuration
 sabnzbd:
   enabled: false # Enable SABnzbd-compatible API
+  disable_add_url: false # Require file uploads over the SAB API when true
   complete_dir: '/' # Base virtual directory (relative to mount point, defaults to root)
   delete_guard_max_folders: 50 # Distinct release folders deleted per category in the window
   delete_guard_window_minutes: 10 # Refusals block the category until this long without a refusal; either negative setting disables the guard
@@ -488,3 +489,9 @@ providers:
 # 17. Performance:
 #     - Enable profiler_enabled for performance analysis and optimization
 #     - Monitor resource usage and adjust worker counts accordingly
+
+# Standalone Stremio installations can supply trusted movie titles by IMDb ID.
+# When no titles are configured for an ID, AltMount can use a configured Radarr.
+# stremio:
+#   movie_title_aliases:
+#     tt1234567: ["Localized Movie Title"]

@@ -181,15 +181,8 @@ func (s *Service) SetRepairEnqueuer(re RepairEnqueuer) {
 // ResumeWaitingRepair returns an import parked pending a PAR2 repair to the
 // pending queue, so the normal worker retries it — this time with the repaired
 // articles available from the local patch store.
-func (s *Service) ResumeWaitingRepair(ctx context.Context, nzbPath string) error {
-	item, err := s.database.Repository.GetQueueItemByNzbPath(ctx, nzbPath)
-	if err != nil {
-		return err
-	}
-	if item == nil || item.Status != database.QueueStatusWaitingRepair {
-		return nil
-	}
-	if err := s.database.Repository.UpdateQueueItemStatus(ctx, item.ID, database.QueueStatusPending, nil); err != nil {
+func (s *Service) ResumeWaitingRepair(ctx context.Context, nzbPath string, jobID int64) error {
+	if err := s.database.Repository.ResumeAfterPar2Repair(ctx, nzbPath, jobID); err != nil {
 		return err
 	}
 	if s.broadcaster != nil {
@@ -1814,6 +1807,14 @@ func (s *Service) cleanupHealthRecords(ctx context.Context, itemID int64, virtua
 	}
 }
 
+func (s *Service) notifyWaitingRepair(ctx context.Context, item *database.ImportQueueItem) {
+	if s.broadcaster != nil {
+		s.broadcaster.NotifyComplete(int(item.ID), string(database.QueueStatusWaitingRepair))
+		s.broadcaster.BroadcastQueueChanged()
+	}
+	s.log.InfoContext(ctx, "Import parked pending PAR2 repair", "queue_id", item.ID, "file", item.NzbPath)
+}
+
 // handleProcessingFailure handles when processing fails
 func (s *Service) handleProcessingFailure(ctx context.Context, item *database.ImportQueueItem, processingErr error) {
 	// Processor history is provisional until verification and post-processing
@@ -1838,19 +1839,29 @@ func (s *Service) handleProcessingFailure(ctx context.Context, item *database.Im
 	// on success, or fails it when the damage proves unrepairable.
 	if errors.Is(processingErr, ErrDeferredForRepair) {
 		msg := "waiting for PAR2 repair to rebuild missing articles"
-		if err := s.database.Repository.UpdateQueueItemStatus(ctx, item.ID, database.QueueStatusWaitingRepair, &msg); err != nil {
-			s.log.ErrorContext(ctx, "Failed to park item pending repair", "queue_id", item.ID, "error", err)
+		var deferred *DeferredRepairError
+		if errors.As(processingErr, &deferred) && deferred.ArchiveError != nil {
+			archiveFailure := deferred.ArchiveIdentity + ":" + deferred.ArchiveError.Error()
+			parked, err := s.database.Repository.ParkArchiveRepair(ctx, item.ID, item.NzbPath, archiveFailure, msg, deferred.KnownMissing)
+			switch {
+			case errors.Is(err, database.ErrArchiveRepairRepeated):
+				processingErr = NewNonRetryableError(err.Error(), deferred.ArchiveError)
+			case err != nil:
+				processingErr = fmt.Errorf("park archive import pending repair: %w", errors.Join(err, deferred.ArchiveError))
+			default:
+				if parked {
+					s.notifyWaitingRepair(ctx, item)
+				}
+				return
+			}
+		} else {
+			if err := s.database.Repository.UpdateQueueItemStatus(ctx, item.ID, database.QueueStatusWaitingRepair, &msg); err != nil {
+				s.log.ErrorContext(ctx, "Failed to park item pending repair", "queue_id", item.ID, "error", err)
+				return
+			}
+			s.notifyWaitingRepair(ctx, item)
 			return
 		}
-		// Tell the UI: without this the row keeps showing its last progress
-		// stage until the user reloads the page.
-		if s.broadcaster != nil {
-			s.broadcaster.NotifyComplete(int(item.ID), string(database.QueueStatusWaitingRepair))
-			s.broadcaster.BroadcastQueueChanged()
-		}
-		s.log.InfoContext(ctx, "Import parked pending PAR2 repair",
-			"queue_id", item.ID, "file", item.NzbPath)
-		return
 	}
 
 	errorMessage := processingErr.Error()

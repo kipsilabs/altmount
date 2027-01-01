@@ -141,7 +141,10 @@ func (proc *Processor) tryPeerBundle(ctx context.Context, n *nzbparser.Nzb, file
 	if !holder.h.MayHaveOffers(ctx) {
 		return "", nil, false, nil
 	}
+	admissionSize, admissionIdentity, _ := analyzeParsedNzb(n)
 	store, index := metadata.BuildStore(n)
+	store.AdmissionIdentity = admissionIdentity
+	store.AdmissionSize = admissionSize
 	prebuilt = &prebuiltStore{store: store, index: index}
 	nzbName := proc.getCleanNzbName(filePath, queueID)
 	req := PeerBundleRequest{NZB: store, QueueID: queueID, NzbName: nzbName, TargetDir: filesystem.NzbFolderPath(virtualDir, nzbName)}

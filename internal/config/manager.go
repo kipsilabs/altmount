@@ -431,6 +431,9 @@ type StreamScoringConfig struct {
 
 // StremioConfig configures the Stremio NZB stream endpoint (POST /api/nzb/streams).
 type StremioConfig struct {
+	// MovieTitleAliases is trusted operator metadata for standalone indexer setups.
+	MovieTitleAliases map[string][]string `yaml:"movie_title_aliases,omitempty" mapstructure:"movie_title_aliases" json:"movie_title_aliases,omitempty"`
+
 	// Enabled controls whether the endpoint is active. Disabled by default.
 	// When false, the endpoint returns 404 Not Found.
 	Enabled *bool `yaml:"enabled" mapstructure:"enabled" json:"enabled"`
@@ -925,6 +928,7 @@ func (p *ProviderConfig) UnmarshalYAML(node *yaml.Node) error {
 
 // SABnzbdConfig represents SABnzbd-compatible API configuration
 type SABnzbdConfig struct {
+	DisableAddURL         bool              `yaml:"disable_add_url" mapstructure:"disable_add_url" json:"disable_add_url"`
 	Enabled               *bool             `yaml:"enabled" mapstructure:"enabled" json:"enabled"`
 	CompleteDir           string            `yaml:"complete_dir" mapstructure:"complete_dir" json:"complete_dir"`
 	DownloadClientBaseURL string            `yaml:"download_client_base_url" mapstructure:"download_client_base_url" json:"download_client_base_url,omitempty"`

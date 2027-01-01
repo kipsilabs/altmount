@@ -332,7 +332,7 @@ func (s *Server) handleEvaluateStremioRelease(c *fiber.Ctx) error {
 
 // handleInspectStremioSearch handles POST /api/stremio/search/inspect
 func (s *Server) handleInspectStremioSearch(c *fiber.Ctx) error {
-	ctx := c.Context()
+	ctx := c.UserContext()
 	var req InspectSearchRequest
 	if err := c.BodyParser(&req); err != nil {
 		return RespondBadRequest(c, "Invalid request body", err.Error())
@@ -368,12 +368,16 @@ func (s *Server) handleInspectStremioSearch(c *fiber.Ctx) error {
 	var titleAliases []string
 	if req.Type == "series" && req.IMDbID != "" {
 		titleAliases = resolveSeriesTitleAliases(ctx, req.IMDbID, cfg.GetUserAgent())
+	} else if req.Type == "movie" && req.IMDbID != "" {
+		titleAliases = s.movieTitleAliases(ctx, cfg, req.IMDbID)
 	}
+	year, _ := strconv.Atoi(meta.Year)
 	res, err := coordinator.SearchInspect(ctx, stremio.SearchParams{
 		Type:         req.Type,
 		IMDBID:       req.IMDbID,
 		Title:        meta.Search,
 		TitleAliases: titleAliases,
+		Year:         year,
 		TVDBID:       req.TVDBID,
 		Season:       req.Season,
 		Episode:      req.Episode,

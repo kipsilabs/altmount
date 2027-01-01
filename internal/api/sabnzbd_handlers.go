@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"log/slog"
 	"mime"
 	"net/http"
@@ -59,21 +58,25 @@ func qf(c *fiber.Ctx, key string) string {
 	return c.FormValue(key)
 }
 
+const sabnzbdURLDisabled = "URL downloads are disabled. Upload the NZB with addfile."
+
 // handleSABnzbd is the main handler for SABnzbd API endpoints
 func (s *Server) handleSABnzbd(c *fiber.Ctx) error {
-	// Check if SABnzbd API is enabled
+	disableAddURL := false
 	if s.configManager != nil {
-		config := s.configManager.GetConfig()
-		if config.SABnzbd.Enabled == nil || !*config.SABnzbd.Enabled {
+		cfg := s.configManager.GetConfig()
+		if cfg.SABnzbd.Enabled == nil || !*cfg.SABnzbd.Enabled {
 			return c.Status(404).SendString("Not Found")
 		}
+		disableAddURL = cfg.SABnzbd.DisableAddURL
 	}
+	mode := qf(c, "mode")
 
 	// SABnzbd answers mode=version and mode=auth without an API key, and some
 	// clients (for example HolyArrs) probe with it before they send the key.
 	// The version string is the same fixed value for everyone, so answering
 	// it leaks nothing and every other mode still needs authentication.
-	if qf(c, "mode") == "version" {
+	if mode == "version" {
 		return s.handleSABnzbdVersion(c)
 	}
 
@@ -82,22 +85,9 @@ func (s *Server) handleSABnzbd(c *fiber.Ctx) error {
 	maUsername := qf(c, "ma_username") // ARR URL
 	maPassword := qf(c, "ma_password") // ARR API key
 
-	// Determine authentication method
-	authenticated := false
-
 	// Method 1: Traditional API key authentication
-	if apiKey != "" {
-		if s.validateAPIKey(c, apiKey) {
-			authenticated = true
-			// Auto-registration can send an admin API key to the new instance.
-			if maUsername != "" && maPassword != "" {
-				if s.arrsService == nil {
-					return s.writeSABnzbdErrorFiber(c, "Radarr/Sonarr Management is disabled")
-				}
-				s.tryAutoRegisterARR(c, apiKey)
-			}
-		}
-	}
+	apiKeyAuthenticated := apiKey != "" && s.validateAPIKey(c, apiKey)
+	authenticated := apiKeyAuthenticated
 
 	// Method 2: ARR credentials authentication
 	if !authenticated && maUsername != "" && maPassword != "" {
@@ -119,8 +109,17 @@ func (s *Server) handleSABnzbd(c *fiber.Ctx) error {
 		return s.writeSABnzbdErrorFiber(c, "Authentication required: provide an AltMount API key or ma_username+ma_password for a configured integration")
 	}
 
-	// Get mode parameter to determine which API method to call
-	mode := qf(c, "mode")
+	// Reject URL grabs before optional ARR registration can make a request.
+	if mode == "addurl" && disableAddURL {
+		return s.writeSABnzbdErrorFiber(c, sabnzbdURLDisabled)
+	}
+	if apiKeyAuthenticated && maUsername != "" && maPassword != "" {
+		if s.arrsService == nil {
+			return s.writeSABnzbdErrorFiber(c, "Radarr/Sonarr Management is disabled")
+		}
+		s.tryAutoRegisterARR(c, apiKey)
+	}
+
 	switch mode {
 	case "addfile":
 		return s.handleSABnzbdAddFile(c)
@@ -439,8 +438,11 @@ func (s *Server) handleSABnzbdAddFile(c *fiber.Ctx) error {
 
 // handleSABnzbdAddUrl handles adding NZB from URL
 func (s *Server) handleSABnzbdAddUrl(c *fiber.Ctx) error {
+	cfg := s.configManager.GetConfig()
+	if cfg.SABnzbd.DisableAddURL {
+		return s.writeSABnzbdErrorFiber(c, sabnzbdURLDisabled)
+	}
 	nzbUrl := c.Query("name")
-	log.Printf("Received NZB download request for URL: %s", nzbUrl)
 
 	if nzbUrl == "" {
 		return s.writeSABnzbdErrorFiber(c, "URL parameter 'name' required")
@@ -452,7 +454,6 @@ func (s *Server) handleSABnzbdAddUrl(c *fiber.Ctx) error {
 	if err != nil {
 		return s.writeSABnzbdErrorFiber(c, "Failed to build NZB download request")
 	}
-	cfg := s.configManager.GetConfig()
 	req.Header.Set("User-Agent", cfg.GetUserAgent())
 	resp, err := httpclient.NewForExternal(cfg.Network, httpclient.LongTimeout).Do(req)
 	if err != nil {

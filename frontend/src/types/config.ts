@@ -352,6 +352,7 @@ export interface PipelineTuneResponse {
 
 // SABnzbd configuration
 export interface SABnzbdConfig {
+	disable_add_url?: boolean;
 	enabled: boolean;
 	complete_dir: string;
 	download_client_base_url?: string;
@@ -873,6 +874,7 @@ export interface UserAgentInfo {
 
 // Stremio integration configuration
 export interface StremioConfig {
+	movie_title_aliases?: Record<string, string[]>;
 	enabled: boolean;
 	addon_name?: string;
 	addon_description?: string;

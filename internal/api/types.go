@@ -178,6 +178,7 @@ type ImportAPIResponse struct {
 
 // SABnzbdAPIResponse sanitizes SABnzbd config for API responses
 type SABnzbdAPIResponse struct {
+	DisableAddURL            bool                     `json:"disable_add_url"`
 	Enabled                  bool                     `json:"enabled"`
 	CompleteDir              string                   `json:"complete_dir"`
 	DownloadClientBaseURL    string                   `json:"download_client_base_url"`
@@ -277,6 +278,8 @@ type StremioAPIResponse struct {
 	NzbTTLHours           int    `json:"nzb_ttl_hours"`
 	SearchCacheTTLSeconds int    `json:"search_cache_ttl_seconds"`
 	NzbGrabCacheHours     int    `json:"nzb_grab_cache_hours"`
+
+	MovieTitleAliases map[string][]string `json:"movie_title_aliases,omitempty"`
 	// No omitempty: an explicit 0 must survive the round-trip, otherwise saving the
 	// config would silently restore the defaults.
 	FailedReleaseTTLHours int                        `json:"failed_release_ttl_hours"`
@@ -419,6 +422,7 @@ func ToConfigAPIResponse(cfg *config.Config, apiKey string) *ConfigAPIResponse {
 		Categories:               cfg.SABnzbd.Categories,
 		HistoryRetentionMinutes:  cfg.SABnzbd.HistoryRetentionMinutes,
 		DeleteGuardMaxFolders:    cfg.SABnzbd.DeleteGuardMaxFolders,
+		DisableAddURL:            cfg.SABnzbd.DisableAddURL,
 		DeleteGuardWindowMinutes: cfg.SABnzbd.DeleteGuardWindowMinutes,
 		FallbackHost:             cfg.SABnzbd.FallbackHost,
 		FallbackAPIKey:           fallbackAPIKey,
@@ -530,6 +534,7 @@ func ToConfigAPIResponse(cfg *config.Config, apiKey string) *ConfigAPIResponse {
 	}
 
 	stremioResp := StremioAPIResponse{
+		MovieTitleAliases:     cfg.Stremio.MovieTitleAliases,
 		Enabled:               cfg.Stremio.Enabled != nil && *cfg.Stremio.Enabled,
 		AddonName:             cfg.Stremio.AddonName,
 		AddonDescription:      cfg.Stremio.AddonDescription,

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"path"
 	"path/filepath"
@@ -1915,24 +1916,18 @@ func (m *Manager) blocklistSonarrEpisodeFile(ctx context.Context, client clients
 func (m *Manager) triggerLidarrRescanByPath(ctx context.Context, client *lidarr.Lidarr, filePath, relativePath, instanceName string, metadata *model.WebhookMetadata) error {
 	slog.InfoContext(ctx, "Searching Lidarr for matching track", "instance", instanceName, "file_path", filePath)
 
-	var targetAlbumID int64
-	var targetTrackFileID int64
-
-	if metadata != nil && metadata.Album != nil && metadata.TrackFile != nil && metadata.Album.Id > 0 && metadata.TrackFile.Id > 0 {
-		targetAlbumID = metadata.Album.Id
-		targetTrackFileID = metadata.TrackFile.Id
+	if metadata == nil || metadata.InstanceName != instanceName ||
+		metadata.Album == nil || metadata.Album.Id <= 0 ||
+		metadata.TrackFile == nil || metadata.TrackFile.Id <= 0 {
+		return fmt.Errorf("%w: missing confirmed Lidarr track identity", model.ErrPathMatchFailed)
 	}
-
-	if targetAlbumID == 0 {
-		m.TriggerScanForFile(ctx, filePath)
-		return nil
+	targetAlbumID := metadata.Album.Id
+	targetTrackFileID := metadata.TrackFile.Id
+	if err := m.blocklistLidarrDownload(ctx, client, targetAlbumID, metadata.DownloadID); err != nil {
+		return fmt.Errorf("failed to blocklist Lidarr release: %w", err)
 	}
-
-	if targetTrackFileID > 0 {
-		if err := m.blocklistLidarrTrackFile(ctx, client, targetAlbumID, targetTrackFileID); err != nil {
-			slog.WarnContext(ctx, "Failed to blocklist Lidarr release", "error", err)
-		}
-		_ = client.DeleteTrackFileContext(ctx, targetTrackFileID)
+	if err := client.DeleteTrackFileContext(ctx, targetTrackFileID); err != nil {
+		return fmt.Errorf("failed to delete Lidarr track file %d: %w", targetTrackFileID, err)
 	}
 
 	searchCmd := &lidarr.CommandRequest{
@@ -1947,37 +1942,51 @@ func (m *Manager) triggerLidarrRescanByPath(ctx context.Context, client *lidarr.
 	return nil
 }
 
-// blocklistLidarrTrackFile marks a track file as failed
-func (m *Manager) blocklistLidarrTrackFile(ctx context.Context, client *lidarr.Lidarr, albumID int64, fileID int64) error {
-	req := &starr.PageReq{PageSize: 100, SortKey: "date", SortDir: starr.SortDescend}
+// blocklistLidarrDownload matches the exact grab identified by the import
+// webhook. An album can have history entries from several different releases.
+func (m *Manager) blocklistLidarrDownload(ctx context.Context, client *lidarr.Lidarr, albumID int64, downloadID string) error {
+	downloadID = strings.TrimSpace(downloadID)
+	if downloadID == "" {
+		return errors.New("missing Lidarr download ID")
+	}
+	req := &starr.PageReq{Page: 1, PageSize: 100, SortKey: "date", SortDir: starr.SortDescend}
 	req.Set("albumId", strconv.FormatInt(albumID, 10))
+	var historyID int64
+	for {
+		history, err := client.GetHistoryPageContext(ctx, req)
+		if err != nil {
+			return err
+		}
+		for _, record := range history.Records {
+			if record == nil || record.AlbumID != albumID || record.EventType != "grabbed" || !strings.EqualFold(record.DownloadID, downloadID) {
+				continue
+			}
+			if record.ID <= 0 {
+				return fmt.Errorf("invalid Lidarr grab history ID: %d", record.ID)
+			}
+			if historyID != 0 && historyID != record.ID {
+				return fmt.Errorf("multiple matching Lidarr grabs for album %d", albumID)
+			}
+			historyID = record.ID
+		}
+		if len(history.Records) == 0 || req.Page*req.PageSize >= history.TotalRecords {
+			break
+		}
+		req.Page++
+	}
+	if historyID == 0 {
+		return fmt.Errorf("Lidarr grab for album %d not found", albumID)
+	}
 
-	history, err := client.GetHistoryPageContext(ctx, req)
+	// Lidarr's failed-history route takes the ID in the path.
+	request := starr.Request{URI: path.Join("/api/v1/history/failed", strconv.FormatInt(historyID, 10))}
+	resp, err := client.Post(ctx, request)
 	if err != nil {
 		return err
 	}
-
-	var downloadID string
-
-	for _, record := range history.Records {
-		// Attempting Data.TrackFileId or fallback if needed
-		if record.EventType == "trackFileImported" {
-			// Without knowing exact starr mapping, checking DownloadID is safer if it's there
-			downloadID = record.DownloadID
-			break
-		}
-	}
-
-	if downloadID == "" {
-		return nil
-	}
-
-	for _, record := range history.Records {
-		if record.DownloadID == downloadID && record.EventType == "grabbed" {
-			return client.FailContext(ctx, record.ID)
-		}
-	}
-	return nil
+	defer resp.Body.Close()
+	_, err = io.Copy(io.Discard, resp.Body)
+	return err
 }
 
 // triggerReadarrRescanByPath triggers a rescan in Readarr

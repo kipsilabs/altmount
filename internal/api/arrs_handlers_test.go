@@ -2,14 +2,23 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
+
 	"net/http/httptest"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/kipsilabs/altmount/internal/arrs"
+	"github.com/kipsilabs/altmount/internal/arrs/model"
 	"github.com/kipsilabs/altmount/internal/config"
+	"github.com/kipsilabs/altmount/internal/database"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 type mockConfigManager struct {
@@ -244,4 +253,62 @@ func TestHandleArrsWebhook_WithInstanceName(t *testing.T) {
 	err = json.NewDecoder(resp.Body).Decode(&result)
 	assert.NoError(t, err)
 	assert.Equal(t, true, result["success"])
+}
+
+func TestLidarrImportKeepsEachTrackMetadata(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.NewDB(database.Config{DatabasePath: filepath.Join(t.TempDir(), "test.db")})
+	require.NoError(t, err)
+	t.Cleanup(func() { db.Close() })
+	health := database.NewHealthRepository(db.Connection(), database.DialectSQLite)
+	const unrelated = "complete/another-album/a.flac"
+	require.NoError(t, health.AddFileToHealthCheck(ctx, unrelated, nil, 2, 2, nil, database.HealthPriorityNext))
+	key := "12345678901234567890123456789012"
+	cfg := &config.Config{MountPath: "/media", API: config.APIConfig{KeyOverride: key}}
+	server := &Server{configManager: &mockConfigManager{cfg: cfg}, arrsService: &arrs.Service{}, healthRepo: health}
+	app := fiber.New()
+	app.Post("/api/arrs/webhook", server.handleArrsWebhook)
+
+	for _, event := range []string{"Download", "Upgrade"} {
+		body := fmt.Sprintf(`{"eventType":%q,"instanceName":"Lidarr","album":{"id":7},"downloadId":"the-grab","trackFiles":[{"id":11,"path":"/media/a.flac"},{"id":12,"path":"/media/b.flac"}]}`, event)
+		req := httptest.NewRequest("POST", "/api/arrs/webhook?apikey="+key, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := app.Test(req)
+		require.NoError(t, err)
+		require.Equal(t, 200, resp.StatusCode)
+		require.NoError(t, resp.Body.Close())
+
+		unrelatedTrack, err := health.GetFileHealth(ctx, unrelated)
+		require.NoError(t, err)
+		require.NotNil(t, unrelatedTrack, "an unrelated album sharing a basename must stay linked to itself")
+		require.Nil(t, unrelatedTrack.Metadata)
+		for path, wantID := range map[string]int64{"a.flac": 11, "b.flac": 12} {
+			info, err := health.GetFileHealth(ctx, path)
+			require.NoError(t, err)
+			require.NotNil(t, info)
+			require.NotNil(t, info.Metadata)
+			var got model.WebhookMetadata
+			require.NoError(t, json.Unmarshal([]byte(*info.Metadata), &got))
+			require.NotNil(t, got.TrackFile)
+			require.Equal(t, wantID, got.TrackFile.Id)
+			require.EqualValues(t, 7, got.Album.Id)
+			require.Equal(t, "the-grab", got.DownloadID)
+		}
+	}
+
+	for _, tracks := range []string{
+		`[{"id":13,"path":"/media/ambiguous.flac"},{"id":14,"path":"/media/ambiguous.flac"}]`,
+		`[{"id":13,"path":"/media/ambiguous.flac"},{"id":13,"path":"/media/other.flac"}]`,
+	} {
+		body := `{"eventType":"Download","instanceName":"Lidarr","album":{"id":7},"downloadId":"the-grab","trackFiles":` + tracks + `}`
+		req := httptest.NewRequest("POST", "/api/arrs/webhook?apikey="+key, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := app.Test(req)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+		require.NoError(t, resp.Body.Close())
+		info, err := health.GetFileHealth(ctx, "ambiguous.flac")
+		require.NoError(t, err)
+		require.Nil(t, info)
+	}
 }

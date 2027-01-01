@@ -28,7 +28,12 @@ type ArrsInstanceRequest struct {
 	SyncIntervalHours int    `json:"sync_interval_hours"`
 }
 
-// ArrsWebhookRequest represents a webhook payload from Radarr/Sonarr
+type arrsWebhookTrackFile struct {
+	Id   int64  `json:"id"`
+	Path string `json:"path"`
+}
+
+// ArrsWebhookRequest represents a webhook payload from an ARR integration.
 type ArrsWebhookRequest struct {
 	Artist struct {
 		Id   int64  `json:"id"`
@@ -38,10 +43,9 @@ type ArrsWebhookRequest struct {
 		Id    int64  `json:"id"`
 		Title string `json:"title"`
 	} `json:"album"`
-	TrackFile struct {
-		Id int64 `json:"id"`
-	} `json:"trackFile"`
-	Author struct {
+	TrackFile  arrsWebhookTrackFile   `json:"trackFile"`
+	TrackFiles []arrsWebhookTrackFile `json:"trackFiles"`
+	Author     struct {
 		Id   int64  `json:"id"`
 		Path string `json:"path"`
 	} `json:"author"`
@@ -365,7 +369,7 @@ func (s *Server) handleArrsWebhook(c *fiber.Ctx) error {
 		libraryDir = *cfg.Health.LibraryDir
 	}
 
-	// Helper for path normalization
+	// Normalize library paths to their virtual file paths.
 	normalize := func(path string) string {
 		normalizedPath := path
 
@@ -422,6 +426,29 @@ func (s *Server) handleArrsWebhook(c *fiber.Ctx) error {
 			}
 		}
 		return normalizedPath
+	}
+
+	trackIDsByPath := make(map[string]int64)
+	if req.EventType == "Download" || req.EventType == "AlbumImport" || req.EventType == "Upgrade" {
+		trackIDsByVirtualPath := make(map[string]int64)
+		pathsByTrackID := make(map[int64]string)
+		for _, trackFile := range req.TrackFiles {
+			if trackFile.Id <= 0 || strings.TrimSpace(trackFile.Path) == "" {
+				continue
+			}
+			virtualPath := strings.Trim(strings.ReplaceAll(normalize(trackFile.Path), `\`, "/"), "/")
+			previousID, pathSeen := trackIDsByVirtualPath[virtualPath]
+			previousPath, idSeen := pathsByTrackID[trackFile.Id]
+			if (pathSeen && previousID != trackFile.Id) || (idSeen && previousPath != virtualPath) {
+				return RespondBadRequest(c, "Conflicting Lidarr track file identities", "")
+			}
+			trackIDsByVirtualPath[virtualPath] = trackFile.Id
+			pathsByTrackID[trackFile.Id] = virtualPath
+			if _, exists := trackIDsByPath[trackFile.Path]; !exists {
+				pathsToScan = append(pathsToScan, trackFile.Path)
+			}
+			trackIDsByPath[trackFile.Path] = trackFile.Id
+		}
 	}
 
 	// Process File Deletions
@@ -547,19 +574,23 @@ func (s *Server) handleArrsWebhook(c *fiber.Ctx) error {
 			var releaseDate *time.Time
 			var sourceNzb *string
 
-			// Handle Rename and Download specifically: try to find and re-link old record
-			if req.EventType == "Rename" || req.EventType == "Download" {
-				fileName := filepath.Base(normalizedPath)
-				var metadataStr *string
-				webMeta := req.ToMetadata()
-				metaBytes, err := json.Marshal(webMeta)
-				if err == nil {
-					str := string(metaBytes)
-					metadataStr = &str
-				}
+			webMeta := req.ToMetadata()
+			trackID, isTrackImport := trackIDsByPath[path]
+			if isTrackImport {
+				webMeta.TrackFile = &model.TrackFileMetadata{Id: trackID}
+			}
+			metaBytes, err := json.Marshal(webMeta)
+			var metadataStr *string
+			if err == nil {
+				str := string(metaBytes)
+				metadataStr = &str
+			}
 
+			// Relink fresh imports and renames before adding a new record.
+			revalidate := req.EventType == "Download" || isTrackImport
+			if req.EventType == "Rename" || revalidate {
 				// Try to find and relink by metadata IDs (e.g. series ID/TVDB ID/episode ID or movie ID/TMDB ID) first
-				if relinked, err := s.healthRepo.RelinkFileByMetadata(c.Context(), &webMeta, normalizedPath, path, metadataStr, req.EventType == "Download"); err == nil && relinked {
+				if relinked, err := s.healthRepo.RelinkFileByMetadata(c.Context(), &webMeta, normalizedPath, path, metadataStr, revalidate); err == nil && relinked {
 					attrs := []any{
 						"event", req.EventType,
 						"instance", req.InstanceName,
@@ -582,32 +613,35 @@ func (s *Server) handleArrsWebhook(c *fiber.Ctx) error {
 					continue // Successfully re-linked, no need to add new
 				}
 
-				// Fall back to filename-based matching
-				// Download events carry a freshly imported copy: relink with revalidation so
-				// the new file gets health-checked (repair budget is preserved). Rename events
-				// carry no new content and must not disturb repair/corrupted state.
-				if relinked, err := s.healthRepo.RelinkFileByFilename(c.Context(), fileName, normalizedPath, path, metadataStr, req.EventType == "Download"); err == nil && relinked {
-					attrs := []any{
-						"event", req.EventType,
-						"instance", req.InstanceName,
-						"filename", fileName,
-						"new_library_path", path,
-					}
-					if req.Series.Id > 0 {
-						attrs = append(attrs, "series_id", req.Series.Id)
-					}
-					if req.EpisodeFile.Id > 0 {
-						attrs = append(attrs, "episode_file_id", req.EpisodeFile.Id)
-					}
-					if req.Movie.Id > 0 {
-						attrs = append(attrs, "movie_id", req.Movie.Id)
-					}
-					if req.MovieFile.Id > 0 {
-						attrs = append(attrs, "movie_file_id", req.MovieFile.Id)
-					}
+				// A basename alone is too broad for tracks like 01.flac.
+				if !isTrackImport {
+					fileName := filepath.Base(normalizedPath)
+					// Download events carry a freshly imported copy: relink with revalidation so
+					// the new file gets health-checked (repair budget is preserved). Rename events
+					// carry no new content and must not disturb repair/corrupted state.
+					if relinked, err := s.healthRepo.RelinkFileByFilename(c.Context(), fileName, normalizedPath, path, metadataStr, revalidate); err == nil && relinked {
+						attrs := []any{
+							"event", req.EventType,
+							"instance", req.InstanceName,
+							"filename", fileName,
+							"new_library_path", path,
+						}
+						if req.Series.Id > 0 {
+							attrs = append(attrs, "series_id", req.Series.Id)
+						}
+						if req.EpisodeFile.Id > 0 {
+							attrs = append(attrs, "episode_file_id", req.EpisodeFile.Id)
+						}
+						if req.Movie.Id > 0 {
+							attrs = append(attrs, "movie_id", req.Movie.Id)
+						}
+						if req.MovieFile.Id > 0 {
+							attrs = append(attrs, "movie_file_id", req.MovieFile.Id)
+						}
 
-					slog.InfoContext(c.Context(), "Successfully re-linked health record during webhook with rich metadata", attrs...)
-					continue // Successfully re-linked, no need to add new
+						slog.InfoContext(c.Context(), "Successfully re-linked health record during webhook with rich metadata", attrs...)
+						continue // Successfully re-linked, no need to add new
+					}
 				}
 			}
 
@@ -633,13 +667,6 @@ func (s *Server) handleArrsWebhook(c *fiber.Ctx) error {
 				}
 			}
 
-			var metadataStr *string
-			metaBytes, err := json.Marshal(req.ToMetadata())
-			if err == nil {
-				str := string(metaBytes)
-				metadataStr = &str
-			}
-
 			var indexer *string = nil
 			var downloadID *string = nil
 			if req.DownloadId != "" {
@@ -647,7 +674,7 @@ func (s *Server) handleArrsWebhook(c *fiber.Ctx) error {
 			}
 			if req.Release != nil && req.Release.Indexer != "" {
 				indexer = &req.Release.Indexer
-			} else if req.DownloadId != "" {
+			} else if req.DownloadId != "" && s.importerService != nil {
 				if idxName, ok := s.importerService.GetGrabbedIndexer(req.DownloadId, ""); ok {
 					indexer = &idxName
 				}

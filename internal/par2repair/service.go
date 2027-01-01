@@ -65,7 +65,7 @@ type JobStore interface {
 // ImportResumer returns an import parked pending a repair to the normal queue,
 // or fails it when the damage proved unrepairable. Optional: nil skips resume.
 type ImportResumer interface {
-	ResumeWaitingRepair(ctx context.Context, nzbPath string) error
+	ResumeWaitingRepair(ctx context.Context, nzbPath string, jobID int64) error
 	FailWaitingRepair(ctx context.Context, nzbPath string, reason string) error
 }
 
@@ -74,6 +74,7 @@ type ImportResumer interface {
 type HealthStore interface {
 	UpdateFileHealth(ctx context.Context, filePath string, status database.HealthStatus, errorMessage *string, sourceNzbPath *string, errorDetails *string, noRetry bool) error
 	RecordPar2RepairFailure(ctx context.Context, filePath, reason string) error
+	RecordDegradedPar2Noop(ctx context.Context, filePath, reason string, recheck bool) (bool, error)
 }
 
 // MetadataSource reads file metadata and the shared NzbStore (satisfied by
@@ -365,19 +366,32 @@ func (s *Service) runNext(ctx context.Context) bool {
 // health record (file mode) or the import queue entry (NZB mode), then the
 // row is deleted. Only retrying jobs keep a row.
 func (s *Service) handleOutcome(ctx context.Context, job *database.Par2RepairJob, err error) {
+	if err == nil && s.resumer != nil && job.NzbPath.Valid && job.NzbPath.String != "" {
+		resumeErr := s.resumer.ResumeWaitingRepair(ctx, job.NzbPath.String, job.ID)
+		if resumeErr == nil {
+			s.log.InfoContext(ctx, "Resuming import after successful PAR2 repair", "nzb", job.NzbPath.String)
+			s.pruneStore(ctx)
+			return
+		}
+		err = fmt.Errorf("resume import after repair: %w", resumeErr)
+	}
 	switch {
 	case err == nil:
 		// One job covers every damaged file of the release: flip them all.
 		for _, member := range s.jobMembers(ctx, job) {
 			s.markFileHealthy(ctx, member)
 		}
-		s.resumeImport(ctx, job)
 		s.deleteJob(ctx, job.ID)
 		s.pruneStore(ctx)
 	case errors.Is(err, ErrNothingToRepair):
 		s.log.InfoContext(ctx, "PAR2 verification found nothing to repair", "file", job.FilePath)
-		for _, member := range s.jobMembers(ctx, job) {
-			s.markFileHealthy(ctx, member)
+		var unmapped *unmappedRepairHoles
+		if errors.As(err, &unmapped) {
+			s.handleUnmappedRepairHoles(ctx, job, unmapped)
+		} else {
+			for _, member := range s.jobMembers(ctx, job) {
+				s.markFileHealthy(ctx, member)
+			}
 		}
 		// An intact release cannot fix a deferred import's analysis failure;
 		// resuming it would loop through the same failure indefinitely.
@@ -523,6 +537,53 @@ func (s *Service) markFileUnrepairable(ctx context.Context, filePath, reason str
 	if err := s.health.RecordPar2RepairFailure(ctx, filePath, reason); err != nil {
 		s.log.ErrorContext(ctx, "Failed to record unrepairable verdict on health record",
 			"error", err, "file", filePath)
+	}
+}
+
+// unmappedRepairHoles is a file-mode planning outcome. It says that
+// the plan did not cover any of the reported holes, not that it verified them.
+type unmappedRepairHoles struct{ deadIDs map[string]bool }
+
+func (*unmappedRepairHoles) Error() string { return "PAR2 recovery set does not cover the known holes" }
+func (*unmappedRepairHoles) Unwrap() error { return ErrNothingToRepair }
+
+func (s *Service) handleUnmappedRepairHoles(ctx context.Context, job *database.Par2RepairJob, outcome *unmappedRepairHoles) {
+	latest, err := s.repo.Get(ctx, job.ID)
+	if err != nil {
+		s.log.WarnContext(ctx, "Could not reload PAR2 job after no-op planning", "job", job.ID, "error", err)
+	}
+	members := job.Members()
+	laterDead := make(map[string]bool)
+	if latest != nil {
+		members = latest.Members()
+		for _, rawID := range latest.DeadSegments() {
+			id := normalizeMsgID(rawID)
+			if !outcome.deadIDs[id] {
+				laterDead[id] = true
+			}
+		}
+	}
+	for _, member := range members {
+		if s.health != nil {
+			fm, readErr := s.meta.ReadFileMetadata(member)
+			recheck := readErr != nil || fm == nil || err != nil
+			if fm != nil {
+				recheck = recheck || slices.ContainsFunc(deadSegmentIDs(fm, ""), func(id string) bool {
+					return !outcome.deadIDs[normalizeMsgID(id)]
+				})
+				recheck = recheck || len(laterDead) > 0 && slices.ContainsFunc(fm.SegmentData, func(seg *metapb.SegmentData) bool {
+					return laterDead[normalizeMsgID(seg.GetId())]
+				})
+			}
+			preserved, updateErr := s.health.RecordDegradedPar2Noop(ctx, member, outcome.Error(), recheck)
+			if updateErr != nil {
+				s.log.WarnContext(ctx, "Could not record PAR2 no-op", "file", member, "error", updateErr)
+			}
+			if preserved || updateErr != nil {
+				continue
+			}
+		}
+		s.markFileHealthy(ctx, member)
 	}
 }
 
@@ -709,18 +770,6 @@ func (s *Service) resolveNzbFromDisk(ctx context.Context, nzbPath string, deadID
 	// patches whatever fails.
 	caps.VerifySweep = len(deadIDs) == 0
 	return ResolveFromNzb(ctx, n, deadIDs, s.fetcher, caps, s.log, progress)
-}
-
-// resumeImport returns a parked import to the queue after its repair landed.
-func (s *Service) resumeImport(ctx context.Context, job *database.Par2RepairJob) {
-	if s.resumer == nil || !job.NzbPath.Valid || job.NzbPath.String == "" {
-		return
-	}
-	if err := s.resumer.ResumeWaitingRepair(ctx, job.NzbPath.String); err != nil {
-		s.log.ErrorContext(ctx, "Failed to resume import after repair", "error", err, "nzb", job.NzbPath.String)
-		return
-	}
-	s.log.InfoContext(ctx, "Resuming import after successful PAR2 repair", "nzb", job.NzbPath.String)
 }
 
 // failImport fails a parked import whose repair proved impossible.

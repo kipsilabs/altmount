@@ -218,6 +218,12 @@ func analyzeNzbStoreForQueue(store *metapb.NzbStore) (int64, string) {
 		return 0, ""
 	}
 
+	if isCurrentContentIdentity(store.AdmissionIdentity) && store.AdmissionSize > 0 {
+		return store.AdmissionSize, store.AdmissionIdentity
+	}
+	// Older stores lack the raw fingerprint. Their playback entries can only
+	// approximate the original identity if articles were trimmed on import.
+
 	var totalSize int64
 	files := make([]payloadFileIdentity, 0, len(store.Files))
 	for _, file := range store.Files {
