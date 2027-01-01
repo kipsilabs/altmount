@@ -41,6 +41,11 @@ type ArrsWebhookRequest struct {
 	TrackFile struct {
 		Id int64 `json:"id"`
 	} `json:"trackFile"`
+	// Lidarr imports a whole album at once and lists every file here.
+	TrackFiles []struct {
+		Id   int64  `json:"id"`
+		Path string `json:"path"`
+	} `json:"trackFiles,omitempty"`
 	Author struct {
 		Id   int64  `json:"id"`
 		Path string `json:"path"`
@@ -174,6 +179,18 @@ func (req ArrsWebhookRequest) ToMetadata() model.WebhookMetadata {
 	return meta
 }
 
+// metadataFor is ToMetadata for one scanned path: a Lidarr import carries one
+// track file ID per path.
+func (req ArrsWebhookRequest) metadataFor(path string) model.WebhookMetadata {
+	meta := req.ToMetadata()
+	for _, f := range req.TrackFiles {
+		if f.Path == path && f.Id > 0 {
+			meta.TrackFile = &model.TrackFileMetadata{Id: f.Id}
+		}
+	}
+	return meta
+}
+
 type ArrsDeletedFile struct {
 	Path string `json:"path"`
 }
@@ -289,6 +306,11 @@ func (s *Server) handleArrsWebhook(c *fiber.Ctx) error {
 			pathsToScan = append(pathsToScan, req.MovieFile.Path)
 		} else if req.FilePath != "" {
 			pathsToScan = append(pathsToScan, req.FilePath)
+		}
+		for _, f := range req.TrackFiles {
+			if f.Path != "" {
+				pathsToScan = append(pathsToScan, f.Path)
+			}
 		}
 
 		// Update indexer name in database tables if present in webhook
@@ -551,7 +573,7 @@ func (s *Server) handleArrsWebhook(c *fiber.Ctx) error {
 			if req.EventType == "Rename" || req.EventType == "Download" {
 				fileName := filepath.Base(normalizedPath)
 				var metadataStr *string
-				webMeta := req.ToMetadata()
+				webMeta := req.metadataFor(path)
 				metaBytes, err := json.Marshal(webMeta)
 				if err == nil {
 					str := string(metaBytes)
@@ -634,7 +656,7 @@ func (s *Server) handleArrsWebhook(c *fiber.Ctx) error {
 			}
 
 			var metadataStr *string
-			metaBytes, err := json.Marshal(req.ToMetadata())
+			metaBytes, err := json.Marshal(req.metadataFor(path))
 			if err == nil {
 				str := string(metaBytes)
 				metadataStr = &str

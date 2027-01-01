@@ -2525,8 +2525,10 @@ func (r *HealthRepository) matchMetadata(dbMeta, webMeta *model.WebhookMetadata)
 		}
 	}
 
-	// 3. Check if both are Album/Lidarr
-	if dbMeta.Album != nil && webMeta.Album != nil {
+	// 3. Check if both are Album/Lidarr. An album holds many files, so an event
+	// about one track file only matches that file's record.
+	if dbMeta.Album != nil && webMeta.Album != nil &&
+		(webMeta.TrackFile == nil || (dbMeta.TrackFile != nil && dbMeta.TrackFile.Id == webMeta.TrackFile.Id)) {
 		if dbMeta.Album.Id > 0 && webMeta.Album.Id > 0 && dbMeta.Album.Id == webMeta.Album.Id {
 			return true
 		}
