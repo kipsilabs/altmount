@@ -431,6 +431,9 @@ type StreamScoringConfig struct {
 
 // StremioConfig configures the Stremio NZB stream endpoint (POST /api/nzb/streams).
 type StremioConfig struct {
+	// MovieTitleAliases is trusted operator metadata for standalone indexer setups.
+	MovieTitleAliases map[string][]string `yaml:"movie_title_aliases,omitempty" mapstructure:"movie_title_aliases" json:"movie_title_aliases,omitempty"`
+
 	// Enabled controls whether the endpoint is active. Disabled by default.
 	// When false, the endpoint returns 404 Not Found.
 	Enabled *bool `yaml:"enabled" mapstructure:"enabled" json:"enabled"`

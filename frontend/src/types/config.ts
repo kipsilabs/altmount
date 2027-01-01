@@ -873,6 +873,7 @@ export interface UserAgentInfo {
 
 // Stremio integration configuration
 export interface StremioConfig {
+	movie_title_aliases?: Record<string, string[]>;
 	enabled: boolean;
 	addon_name?: string;
 	addon_description?: string;

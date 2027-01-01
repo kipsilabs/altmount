@@ -277,6 +277,8 @@ type StremioAPIResponse struct {
 	NzbTTLHours           int    `json:"nzb_ttl_hours"`
 	SearchCacheTTLSeconds int    `json:"search_cache_ttl_seconds"`
 	NzbGrabCacheHours     int    `json:"nzb_grab_cache_hours"`
+
+	MovieTitleAliases map[string][]string `json:"movie_title_aliases,omitempty"`
 	// No omitempty: an explicit 0 must survive the round-trip, otherwise saving the
 	// config would silently restore the defaults.
 	FailedReleaseTTLHours int                        `json:"failed_release_ttl_hours"`
@@ -530,6 +532,7 @@ func ToConfigAPIResponse(cfg *config.Config, apiKey string) *ConfigAPIResponse {
 	}
 
 	stremioResp := StremioAPIResponse{
+		MovieTitleAliases:     cfg.Stremio.MovieTitleAliases,
 		Enabled:               cfg.Stremio.Enabled != nil && *cfg.Stremio.Enabled,
 		AddonName:             cfg.Stremio.AddonName,
 		AddonDescription:      cfg.Stremio.AddonDescription,

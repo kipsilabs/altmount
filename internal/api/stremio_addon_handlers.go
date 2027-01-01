@@ -1283,7 +1283,7 @@ func (s *Server) searchStremioReleases(
 	var tvdbID, title string
 	expectedTitle := ""
 	expectedYear := ""
-	seriesMatchCtx := releaseMatchContext{}
+	matchCtx := releaseMatchContext{}
 	if streamType == "series" {
 		var err error
 		tvdbID, title, err = resolveSeriesMetadataFromIMDb(ctx, imdbID, cfg.GetUserAgent())
@@ -1296,7 +1296,7 @@ func (s *Server) searchStremioReleases(
 		// accept e.g. "[SubsPlease] Detective Conan - 1210" for catalog
 		// SxxEyy entries.
 		meta := resolveSeriesEpisodeMeta(ctx, imdbID, cfg.GetUserAgent())
-		seriesMatchCtx = releaseMatchContext{
+		matchCtx = releaseMatchContext{
 			aliases:     resolveSeriesTitleAliases(ctx, imdbID, cfg.GetUserAgent()),
 			episodeMeta: meta,
 			isAnime:     meta.isAnimation,
@@ -1309,6 +1309,7 @@ func (s *Server) searchStremioReleases(
 		title = movieTitle
 		expectedTitle = movieTitle
 		expectedYear = movieYear
+		matchCtx.aliases = s.movieTitleAliases(ctx, cfg, imdbID)
 	}
 
 	timeoutMs := cfg.Stremio.FallbackTimeoutMs
@@ -1316,11 +1317,13 @@ func (s *Server) searchStremioReleases(
 		timeoutMs = 3500
 	}
 
+	year, _ := strconv.Atoi(expectedYear)
 	scoredReleases, err := coordinator.Search(ctx, stremio.SearchParams{
 		Type:         streamType,
 		IMDBID:       imdbID,
 		Title:        title,
-		TitleAliases: seriesMatchCtx.aliases,
+		TitleAliases: matchCtx.aliases,
+		Year:         year,
 		Season:       season,
 		Episode:      episode,
 		TVDBID:       tvdbID,
@@ -1385,7 +1388,7 @@ func (s *Server) searchStremioReleases(
 	var uncached []prowlarr.NZBResult
 	var droppedNames []string
 	for _, r := range filtered {
-		if !idMatched[r.DownloadURL] && !releaseMatchesContent(streamType, r.Title, expectedTitle, expectedYear, season, episode, seriesMatchCtx) {
+		if !idMatched[r.DownloadURL] && !releaseMatchesContent(streamType, r.Title, expectedTitle, expectedYear, season, episode, matchCtx) {
 			droppedNames = append(droppedNames, fmt.Sprintf("%q (%s)", r.Title, r.Indexer))
 			continue
 		}

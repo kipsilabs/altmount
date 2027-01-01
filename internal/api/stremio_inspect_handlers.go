@@ -368,12 +368,16 @@ func (s *Server) handleInspectStremioSearch(c *fiber.Ctx) error {
 	var titleAliases []string
 	if req.Type == "series" && req.IMDbID != "" {
 		titleAliases = resolveSeriesTitleAliases(ctx, req.IMDbID, cfg.GetUserAgent())
+	} else if req.Type == "movie" && req.IMDbID != "" {
+		titleAliases = s.movieTitleAliases(ctx, cfg, req.IMDbID)
 	}
+	year, _ := strconv.Atoi(meta.Year)
 	res, err := coordinator.SearchInspect(ctx, stremio.SearchParams{
 		Type:         req.Type,
 		IMDBID:       req.IMDbID,
 		Title:        meta.Search,
 		TitleAliases: titleAliases,
+		Year:         year,
 		TVDBID:       req.TVDBID,
 		Season:       req.Season,
 		Episode:      req.Episode,

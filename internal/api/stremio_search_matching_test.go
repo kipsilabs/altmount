@@ -7,9 +7,11 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/kipsilabs/altmount/internal/arrs"
 	"github.com/kipsilabs/altmount/internal/config"
 	"github.com/kipsilabs/altmount/internal/database"
 	"github.com/stretchr/testify/require"
@@ -75,6 +77,15 @@ func TestStremioSearchValidatesCachedAndFreshReleases(t *testing.T) {
 // localized or renamed title). The search layer already trusts identifier
 // matches; the addon gate must not undo that.
 func TestStremioSearchKeepsMovieReleasesMatchedByIMDbID(t *testing.T) {
+	testStremioMovieMatching(t, false)
+}
+
+func TestStremioSearchKeepsKeywordMovieAliases(t *testing.T) {
+	testStremioMovieMatching(t, true)
+}
+
+func testStremioMovieMatching(t *testing.T, keywordOnly bool) {
+	t.Helper()
 	metadata := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"meta":{"name":"The Original Title","year":"2026"}}`))
@@ -93,7 +104,15 @@ func TestStremioSearchKeepsMovieReleasesMatchedByIMDbID(t *testing.T) {
 		"Alternative.Title.2026.2160p.WEB-DL.H.265-GRP",
 		"Alternative.Title.2026.Sample.1080p.WEB-DL-GRP",
 	}
+	if keywordOnly {
+		titles = append(titles, "Alternative.Title.2019.2160p.WEB-DL-GRP", "Unrelated.Title.2026.2160p.WEB-DL-GRP")
+	}
 	indexer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if keywordOnly && strings.Contains(r.URL.Query().Get("query"), "{ImdbId:") {
+			_, _ = w.Write([]byte("[]"))
+			return
+		}
 		results := make([]map[string]string, 0, len(titles))
 		for _, title := range titles {
 			results = append(results, map[string]string{"title": title, "downloadUrl": "https://indexer.example/" + title, "protocol": "usenet"})
@@ -107,10 +126,32 @@ func TestStremioSearchKeepsMovieReleasesMatchedByIMDbID(t *testing.T) {
 	cfg.Stremio.Prowlarr.Host = indexer.URL
 	cfg.Stremio.Prowlarr.APIKey = "test-key"
 	cfg.Stremio.NzbTTLHours = 24
+	if keywordOnly {
+		cfg.Stremio.MovieTitleAliases = map[string][]string{"tt1234567": {"Alternative Title"}}
+	}
 	server := &Server{queueRepo: database.NewRepository(db.Connection(), database.DialectSQLite), stremioFailures: newStremioFailureCache()}
 
 	results, _, err := server.searchStremioReleases(context.Background(), cfg, "movie", "movie", "tt1234567", 0, 0)
 	require.NoError(t, err)
-	require.Len(t, results, 1, "ID-matched releases are kept; samples are still dropped")
+	require.Len(t, results, 1, "only the right movie is kept")
 	require.Equal(t, titles[0], results[0].Title)
+}
+
+func TestMovieTitleAliasesRequireExactRadarrIMDbID(t *testing.T) {
+	radarr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/api/v3/movie/lookup/imdb" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(`{"imdbId":"tt1234567","title":"Original","alternateTitles":[{"title":"Local Title"}]}`))
+	}))
+	t.Cleanup(radarr.Close)
+
+	cfg := &config.Config{}
+	cfg.Arrs.RadarrInstances = []config.ArrsInstanceConfig{{Name: "Movies", URL: radarr.URL, APIKey: "test-key", Enabled: boolPtr(true)}}
+	getConfig := func() *config.Config { return cfg }
+	server := &Server{arrsService: arrs.NewService(getConfig, nil, nil, nil)}
+	require.Equal(t, []string{"Original", "Local Title"}, server.movieTitleAliases(context.Background(), cfg, "tt1234567"))
+	require.Empty(t, server.movieTitleAliases(context.Background(), cfg, "tt7654321"))
 }

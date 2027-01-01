@@ -488,3 +488,9 @@ providers:
 # 17. Performance:
 #     - Enable profiler_enabled for performance analysis and optimization
 #     - Monitor resource usage and adjust worker counts accordingly
+
+# Standalone Stremio installations can supply trusted movie titles by IMDb ID.
+# When no titles are configured for an ID, AltMount can use a configured Radarr.
+# stremio:
+#   movie_title_aliases:
+#     tt1234567: ["Localized Movie Title"]

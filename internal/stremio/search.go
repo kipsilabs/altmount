@@ -28,6 +28,7 @@ type SearchParams struct {
 	IMDBID       string   // "tt1234567"
 	Title        string   // "Arcane"
 	TitleAliases []string // Known alternative titles from metadata.
+	Year         int      // movie release year, if known
 	Season       int      // 1
 	Episode      int      // 1
 	TVDBID       string   // optional
@@ -391,9 +392,12 @@ func mediaMismatchReason(res SearchResult, params SearchParams) string {
 		}
 		return "Does not match requested series or episode"
 	case strings.EqualFold(params.Type, "movie"):
-		if !MatchesMovie(res.Title, params.Title, 0) {
-			return "Does not match requested movie title"
+		for _, title := range append([]string{params.Title}, params.TitleAliases...) {
+			if strings.TrimSpace(title) != "" && MatchesMovie(res.Title, title, params.Year) {
+				return ""
+			}
 		}
+		return "Does not match requested movie title"
 	}
 	return ""
 }

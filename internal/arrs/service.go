@@ -147,6 +147,35 @@ func (s *Service) ResolveIndexerByDownloadID(ctx context.Context, downloadID str
 	return "", false
 }
 
+// MovieTitleAliases returns titles from Radarr's catalog only when the
+// returned record names the exact requested IMDb ID.
+func (s *Service) MovieTitleAliases(ctx context.Context, imdbID string) []string {
+	if s.instances == nil || s.clients == nil || imdbID == "" {
+		return nil
+	}
+	for _, inst := range s.instances.GetAllInstances() {
+		if inst == nil || inst.Type != "radarr" || !inst.Enabled {
+			continue
+		}
+		client, err := s.clients.GetOrCreateRadarrClient(inst.Name, inst.URL, inst.APIKey)
+		if err != nil {
+			continue
+		}
+		movie, err := client.LookupIMDBContext(ctx, imdbID)
+		if err != nil || movie == nil || !strings.EqualFold(movie.ImdbID, imdbID) {
+			continue
+		}
+		titles := []string{movie.Title, movie.OriginalTitle}
+		for _, alias := range movie.AlternateTitles {
+			if alias != nil {
+				titles = append(titles, alias.Title)
+			}
+		}
+		return titles
+	}
+	return nil
+}
+
 // GetInstance returns a specific instance by type and name
 func (s *Service) GetInstance(instanceType, instanceName string) *model.ConfigInstance {
 	return s.instances.GetInstance(instanceType, instanceName)
