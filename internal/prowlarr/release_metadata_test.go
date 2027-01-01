@@ -263,6 +263,12 @@ func TestGroupIgnoresTokenTails(t *testing.T) {
 		// Leading bracket groups may contain spaces.
 		{"[Anime Time] Show - 01 (1080p)", "Anime Time"},
 		{"[Erai raws] Show - 01 [1080p]", "Erai raws"},
+		// A leading bracket is an explicit group, not an inferred token tail.
+		{"[DL] Movie.2024.1080p.WEB-DL", "DL"},
+		{"[HD] Movie.2024.1080p.BluRay.DTS-HD", "HD"},
+		// Only a complete technical tail is rejected; longer group names stay.
+		{"Movie.2024.1080p.WEB-DLush", "DLush"},
+		{"Movie.2024.1080p.BluRay.DTS-ESPN", "ESPN"},
 		// PTN glues a trailing bracket group on; keep the token before it.
 		{"Movie.2024.1080p.Blu-ray.x264-NTb [TAoE]", "NTb"},
 	} {

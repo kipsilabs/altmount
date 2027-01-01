@@ -231,6 +231,21 @@ var compoundGroupTails = []struct {
 	{"h", "264"}, {"h", "265"}, {"ac", "3"},
 }
 
+// completeCompoundTail reports whether group is the complete technical tail,
+// optionally followed by a technical suffix such as ".6.1" or ".MA.5.1".
+// A letter or digit immediately after the tail is part of the group name, so
+// WEB-DLush and DTS-ESPN keep DLush and ESPN.
+func completeCompoundTail(group, tail string) bool {
+	if !strings.HasPrefix(group, tail) {
+		return false
+	}
+	if len(group) == len(tail) {
+		return true
+	}
+	next := group[len(tail)]
+	return (next < '0' || next > '9') && (next < 'a' || next > 'z')
+}
+
 // compoundTokenTail reports whether group is the tail of a compound token the
 // title ends with. The match is anchored at the end of the name so a token
 // earlier in the title cannot reject a real trailing group.
@@ -241,7 +256,7 @@ func compoundTokenTail(group, title string) bool {
 	}
 	title = strings.ToLower(stripReleaseDecorations(title))
 	for _, token := range compoundGroupTails {
-		if !strings.HasPrefix(lower, token.tail) {
+		if !completeCompoundTail(lower, token.tail) {
 			continue
 		}
 		for _, sep := range []string{"-", ".", "_", " "} {
@@ -280,7 +295,7 @@ func cleanGroup(raw string, fromBracket bool, title string) string {
 		return ""
 	}
 	lower := strings.ToLower(group)
-	if knownReleaseSite(lower) || compoundTokenTail(group, title) {
+	if knownReleaseSite(lower) || (!fromBracket && compoundTokenTail(group, title)) {
 		return ""
 	}
 	if inferLanguageTag(group) != "" ||
