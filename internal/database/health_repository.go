@@ -2527,9 +2527,10 @@ func (r *HealthRepository) matchMetadata(dbMeta, webMeta *model.WebhookMetadata)
 
 	// 3. Check if both are Album/Lidarr
 	if dbMeta.Album != nil && webMeta.Album != nil {
-		if dbMeta.Album.Id > 0 && webMeta.Album.Id > 0 && dbMeta.Album.Id == webMeta.Album.Id {
-			return true
-		}
+		return dbMeta.InstanceName == webMeta.InstanceName &&
+			dbMeta.Album.Id > 0 && dbMeta.Album.Id == webMeta.Album.Id &&
+			dbMeta.TrackFile != nil && webMeta.TrackFile != nil &&
+			dbMeta.TrackFile.Id > 0 && dbMeta.TrackFile.Id == webMeta.TrackFile.Id
 	}
 
 	// 4. Check if both are Book/Readarr
