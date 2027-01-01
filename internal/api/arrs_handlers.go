@@ -369,18 +369,6 @@ func (s *Server) handleArrsWebhook(c *fiber.Ctx) error {
 		libraryDir = *cfg.Health.LibraryDir
 	}
 
-	trackIDsByPath := make(map[string]int64)
-	if req.EventType == "Download" || req.EventType == "AlbumImport" || req.EventType == "Upgrade" {
-		for _, trackFile := range req.TrackFiles {
-			if trackFile.Id > 0 && strings.TrimSpace(trackFile.Path) != "" {
-				if _, exists := trackIDsByPath[trackFile.Path]; !exists {
-					pathsToScan = append(pathsToScan, trackFile.Path)
-				}
-				trackIDsByPath[trackFile.Path] = trackFile.Id
-			}
-		}
-	}
-
 	// Normalize library paths to their virtual file paths.
 	normalize := func(path string) string {
 		normalizedPath := path
@@ -438,6 +426,29 @@ func (s *Server) handleArrsWebhook(c *fiber.Ctx) error {
 			}
 		}
 		return normalizedPath
+	}
+
+	trackIDsByPath := make(map[string]int64)
+	if req.EventType == "Download" || req.EventType == "AlbumImport" || req.EventType == "Upgrade" {
+		trackIDsByVirtualPath := make(map[string]int64)
+		pathsByTrackID := make(map[int64]string)
+		for _, trackFile := range req.TrackFiles {
+			if trackFile.Id <= 0 || strings.TrimSpace(trackFile.Path) == "" {
+				continue
+			}
+			virtualPath := strings.Trim(strings.ReplaceAll(normalize(trackFile.Path), `\`, "/"), "/")
+			previousID, pathSeen := trackIDsByVirtualPath[virtualPath]
+			previousPath, idSeen := pathsByTrackID[trackFile.Id]
+			if (pathSeen && previousID != trackFile.Id) || (idSeen && previousPath != virtualPath) {
+				return RespondBadRequest(c, "Conflicting Lidarr track file identities", "")
+			}
+			trackIDsByVirtualPath[virtualPath] = trackFile.Id
+			pathsByTrackID[trackFile.Id] = virtualPath
+			if _, exists := trackIDsByPath[trackFile.Path]; !exists {
+				pathsToScan = append(pathsToScan, trackFile.Path)
+			}
+			trackIDsByPath[trackFile.Path] = trackFile.Id
+		}
 	}
 
 	// Process File Deletions

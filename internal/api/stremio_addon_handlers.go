@@ -205,7 +205,7 @@ func (s *Server) handleStremioManifest(c *fiber.Ctx) error {
 //	@Failure		401		{object}	APIResponse
 //	@Router			/stremio/{key}/stream/{type}/{id}.json [get]
 func (s *Server) handleStremioAddonStream(c *fiber.Ctx) error {
-	ctx := c.Context()
+	ctx := c.UserContext()
 
 	key := c.Params("key")
 

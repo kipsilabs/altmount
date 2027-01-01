@@ -332,7 +332,7 @@ func (s *Server) handleEvaluateStremioRelease(c *fiber.Ctx) error {
 
 // handleInspectStremioSearch handles POST /api/stremio/search/inspect
 func (s *Server) handleInspectStremioSearch(c *fiber.Ctx) error {
-	ctx := c.Context()
+	ctx := c.UserContext()
 	var req InspectSearchRequest
 	if err := c.BodyParser(&req); err != nil {
 		return RespondBadRequest(c, "Invalid request body", err.Error())

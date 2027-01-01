@@ -205,12 +205,14 @@ func TestServiceUnmappedHolesPreservesDegradedSchedule(t *testing.T) {
 	require.NoError(t, db.Connection().QueryRowContext(ctx, `SELECT scheduled_check_at FROM file_health WHERE file_path = ?`, "changed.mkv").Scan(&scheduled))
 	require.True(t, scheduled.Before(next))
 	require.Equal(t, database.HealthStatusDegraded, changed.Status)
-	due, err := health.GetUnhealthyFiles(ctx, 10, "NONE", "", 3)
-	require.NoError(t, err)
-	require.Len(t, due, 1)
-	require.Equal(t, "changed.mkv", due[0].FilePath)
+	for range 3 {
+		due, err := health.GetUnhealthyFiles(ctx, 10, "NONE", "", 3)
+		require.NoError(t, err)
+		require.Len(t, due, 1, "unchanged holes must stay out of subsequent health batches")
+		require.Equal(t, "changed.mkv", due[0].FilePath)
+		require.False(t, s.runNext(ctx))
+	}
 	require.Empty(t, meta.statusCalls)
-	require.False(t, s.runNext(ctx))
 }
 
 type noOpRepairMetadata struct {

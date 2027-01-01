@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
@@ -268,7 +270,7 @@ func TestLidarrImportKeepsEachTrackMetadata(t *testing.T) {
 	app.Post("/api/arrs/webhook", server.handleArrsWebhook)
 
 	for _, event := range []string{"Download", "Upgrade"} {
-		body := fmt.Sprintf(`{"eventType":%q,"album":{"id":7},"downloadId":"the-grab","trackFiles":[{"id":11,"path":"/media/a.flac"},{"id":12,"path":"/media/b.flac"}]}`, event)
+		body := fmt.Sprintf(`{"eventType":%q,"instanceName":"Lidarr","album":{"id":7},"downloadId":"the-grab","trackFiles":[{"id":11,"path":"/media/a.flac"},{"id":12,"path":"/media/b.flac"}]}`, event)
 		req := httptest.NewRequest("POST", "/api/arrs/webhook?apikey="+key, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := app.Test(req)
@@ -292,5 +294,21 @@ func TestLidarrImportKeepsEachTrackMetadata(t *testing.T) {
 			require.EqualValues(t, 7, got.Album.Id)
 			require.Equal(t, "the-grab", got.DownloadID)
 		}
+	}
+
+	for _, tracks := range []string{
+		`[{"id":13,"path":"/media/ambiguous.flac"},{"id":14,"path":"/media/ambiguous.flac"}]`,
+		`[{"id":13,"path":"/media/ambiguous.flac"},{"id":13,"path":"/media/other.flac"}]`,
+	} {
+		body := `{"eventType":"Download","instanceName":"Lidarr","album":{"id":7},"downloadId":"the-grab","trackFiles":` + tracks + `}`
+		req := httptest.NewRequest("POST", "/api/arrs/webhook?apikey="+key, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := app.Test(req)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+		require.NoError(t, resp.Body.Close())
+		info, err := health.GetFileHealth(ctx, "ambiguous.flac")
+		require.NoError(t, err)
+		require.Nil(t, info)
 	}
 }

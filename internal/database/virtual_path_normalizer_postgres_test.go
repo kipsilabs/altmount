@@ -20,6 +20,11 @@ import (
 // The schema is dropped and recreated on every run.
 func openPostgresLatest(t *testing.T) *sql.DB {
 	t.Helper()
+	return openPostgresMigratedTo(t, 0)
+}
+
+func openPostgresMigratedTo(t *testing.T, version int64) *sql.DB {
+	t.Helper()
 	dsn := os.Getenv("ALTMOUNT_TEST_PG_DSN")
 	if dsn == "" {
 		t.Skip("ALTMOUNT_TEST_PG_DSN not set")
@@ -33,7 +38,11 @@ func openPostgresLatest(t *testing.T) *sql.DB {
 	goose.SetBaseFS(embedMigrations)
 	require.NoError(t, goose.SetDialect("postgres"))
 	goose.SetLogger(goose.NopLogger())
-	require.NoError(t, goose.Up(db, "migrations/postgres"))
+	if version == 0 {
+		require.NoError(t, goose.Up(db, "migrations/postgres"))
+	} else {
+		require.NoError(t, goose.UpTo(db, "migrations/postgres", version))
+	}
 	return db
 }
 

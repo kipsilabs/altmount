@@ -68,13 +68,13 @@ func (r *HealthRepository) UpdateFileHealth(ctx context.Context, filePath string
 		status = excluded.status,
 		last_checked = datetime('now'),
 		last_error = excluded.last_error,
-		source_nzb_path = COALESCE(excluded.source_nzb_path, source_nzb_path),
+		source_nzb_path = COALESCE(excluded.source_nzb_path, file_health.source_nzb_path),
 		error_details = excluded.error_details,
-		retry_count = CASE WHEN ? THEN max_retries - 1 ELSE retry_count END,
+		retry_count = CASE WHEN ? THEN file_health.max_retries - 1 ELSE file_health.retry_count END,
 		max_retries = excluded.max_retries,
 		updated_at = datetime('now'),
 		scheduled_check_at = datetime('now'),
-		priority = CASE WHEN ? THEN 2 ELSE priority END
+		priority = CASE WHEN ? THEN 2 ELSE file_health.priority END
 	`
 
 	_, err := r.db.ExecContext(ctx, query, filePath, status, errorMessage, sourceNzbPath, errorDetails, noRetry, noRetry, noRetry, noRetry)
@@ -135,6 +135,9 @@ func (r *HealthRepository) RecordDegradedPar2Noop(ctx context.Context, filePath,
 func (r *HealthRepository) UpdateFileHealthScheduled(ctx context.Context, filePath string, status HealthStatus, errorMessage *string, sourceNzbPath *string, errorDetails *string, noRetry bool, scheduledAt time.Time) error {
 	filePath = normalizeHealthPath(filePath)
 	scheduledAtStr := scheduledAt.UTC().Format("2006-01-02 15:04:05")
+	if r.dialect.IsPostgres() {
+		scheduledAtStr = scheduledAt.UTC().Format(time.RFC3339)
+	}
 	query := `
 		INSERT INTO file_health (file_path, status, last_checked, last_error, source_nzb_path, error_details, retry_count, max_retries, repair_retry_count, created_at, updated_at, scheduled_check_at, priority)
 		VALUES (?, ?, datetime('now'), ?, ?, ?, CASE WHEN ? THEN 1 ELSE 0 END, 2, 0, datetime('now'), datetime('now'), ?, CASE WHEN ? THEN 2 ELSE 0 END)
@@ -142,13 +145,13 @@ func (r *HealthRepository) UpdateFileHealthScheduled(ctx context.Context, filePa
 		status = excluded.status,
 		last_checked = datetime('now'),
 		last_error = excluded.last_error,
-		source_nzb_path = COALESCE(excluded.source_nzb_path, source_nzb_path),
+		source_nzb_path = COALESCE(excluded.source_nzb_path, file_health.source_nzb_path),
 		error_details = excluded.error_details,
-		retry_count = CASE WHEN ? THEN max_retries - 1 ELSE retry_count END,
+		retry_count = CASE WHEN ? THEN file_health.max_retries - 1 ELSE file_health.retry_count END,
 		max_retries = excluded.max_retries,
 		updated_at = datetime('now'),
 		scheduled_check_at = ?,
-		priority = CASE WHEN ? THEN 2 ELSE priority END
+		priority = CASE WHEN ? THEN 2 ELSE file_health.priority END
 	`
 
 	_, err := r.db.ExecContext(ctx, query, filePath, status, errorMessage, sourceNzbPath, errorDetails, noRetry, scheduledAtStr, noRetry, noRetry, scheduledAtStr, noRetry)
@@ -724,7 +727,7 @@ func (r *HealthRepository) RegisterCorruptedFile(ctx context.Context, filePath s
 		)
 		VALUES (?, ?, 'pending', ?, ?, 1, 2, 0, 3, datetime('now'), datetime('now'), datetime('now'), datetime('now'), 2)
 		ON CONFLICT(file_path) DO UPDATE SET
-			library_path = COALESCE(excluded.library_path, library_path),
+			library_path = COALESCE(excluded.library_path, file_health.library_path),
 			status = 'pending',
 			last_error = excluded.last_error,
 			error_details = excluded.error_details,
@@ -765,19 +768,19 @@ func (r *HealthRepository) AddFileToHealthCheckWithMetadata(ctx context.Context,
 		VALUES (?, ?, ?, datetime('now'), 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'), datetime('now'))
 		ON CONFLICT(file_path) DO UPDATE SET
 
-		library_path = COALESCE(excluded.library_path, library_path),
+		library_path = COALESCE(excluded.library_path, file_health.library_path),
 		status = excluded.status,
 		retry_count = 0,
 		last_error = NULL,
 		error_details = NULL,
 		max_retries = excluded.max_retries,
 		max_repair_retries = excluded.max_repair_retries,
-		source_nzb_path = COALESCE(excluded.source_nzb_path, source_nzb_path),
+		source_nzb_path = COALESCE(excluded.source_nzb_path, file_health.source_nzb_path),
 		priority = excluded.priority,
-		release_date = COALESCE(excluded.release_date, release_date),
-		metadata = COALESCE(excluded.metadata, metadata),
-		indexer = COALESCE(excluded.indexer, indexer),
-		download_id = COALESCE(excluded.download_id, download_id),
+		release_date = COALESCE(excluded.release_date, file_health.release_date),
+		metadata = COALESCE(excluded.metadata, file_health.metadata),
+		indexer = COALESCE(excluded.indexer, file_health.indexer),
+		download_id = COALESCE(excluded.download_id, file_health.download_id),
 		updated_at = datetime('now'),
 		scheduled_check_at = datetime('now')
 	`
@@ -853,19 +856,19 @@ func (r *HealthRepository) batchUpsertFileHealthCheck(ctx context.Context, recor
 		INSERT INTO file_health (file_path, library_path, status, last_checked, retry_count, max_retries, repair_retry_count, max_repair_retries, source_nzb_path, priority, release_date, metadata, indexer, download_id, created_at, updated_at, scheduled_check_at)
 		VALUES %s
 		ON CONFLICT(file_path) DO UPDATE SET
-			library_path = COALESCE(excluded.library_path, library_path),
+			library_path = COALESCE(excluded.library_path, file_health.library_path),
 			status = excluded.status,
 			retry_count = 0,
 			last_error = NULL,
 			error_details = NULL,
 			max_retries = excluded.max_retries,
 			max_repair_retries = excluded.max_repair_retries,
-			source_nzb_path = COALESCE(excluded.source_nzb_path, source_nzb_path),
+			source_nzb_path = COALESCE(excluded.source_nzb_path, file_health.source_nzb_path),
 			priority = excluded.priority,
-			release_date = COALESCE(excluded.release_date, release_date),
-			metadata = COALESCE(excluded.metadata, metadata),
-			indexer = COALESCE(excluded.indexer, indexer),
-			download_id = COALESCE(excluded.download_id, download_id),
+			release_date = COALESCE(excluded.release_date, file_health.release_date),
+			metadata = COALESCE(excluded.metadata, file_health.metadata),
+			indexer = COALESCE(excluded.indexer, file_health.indexer),
+			download_id = COALESCE(excluded.download_id, file_health.download_id),
 			updated_at = datetime('now'),
 			scheduled_check_at = datetime('now')
 	`, strings.Join(valueStrings, ","))
@@ -2452,7 +2455,7 @@ func (r *HealthRepository) RelinkFileByMetadata(ctx context.Context, webMeta *mo
 	defer tx.Rollback()
 
 	rows, err := tx.QueryContext(ctx, `
-		SELECT id, file_path, library_path, status, metadata
+		SELECT id, metadata
 		FROM file_health
 		WHERE status IN ('pending', 'repair_triggered', 'corrupted', 'degraded')
 		  AND metadata IS NOT NULL
@@ -2465,9 +2468,8 @@ func (r *HealthRepository) RelinkFileByMetadata(ctx context.Context, webMeta *mo
 	var matchedIDs []int64
 	for rows.Next() {
 		var id int64
-		var dbFP, dbLP, dbStatus string
 		var dbMetaStr string
-		if err := rows.Scan(&id, &dbFP, &dbLP, &dbStatus, &dbMetaStr); err != nil {
+		if err := rows.Scan(&id, &dbMetaStr); err != nil {
 			continue
 		}
 
@@ -2547,7 +2549,7 @@ func (r *HealthRepository) matchMetadata(dbMeta, webMeta *model.WebhookMetadata)
 
 	// 3. Check if both are Album/Lidarr
 	if dbMeta.Album != nil && webMeta.Album != nil {
-		return dbMeta.InstanceName == webMeta.InstanceName &&
+		return webMeta.InstanceName != "" && dbMeta.InstanceName == webMeta.InstanceName &&
 			dbMeta.Album.Id > 0 && dbMeta.Album.Id == webMeta.Album.Id &&
 			dbMeta.TrackFile != nil && webMeta.TrackFile != nil &&
 			dbMeta.TrackFile.Id > 0 && dbMeta.TrackFile.Id == webMeta.TrackFile.Id
