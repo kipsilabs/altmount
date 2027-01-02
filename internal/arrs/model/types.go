@@ -10,6 +10,10 @@ var (
 	ErrPathMatchFailed         = fmt.Errorf("path match failed")
 	ErrEpisodeAlreadySatisfied = fmt.Errorf("item already satisfied by another file in ARR")
 	ErrInstanceNotFound        = fmt.Errorf("instance not found")
+	// ErrRepairTargetChanged: the file id the repair holds is no longer linked
+	// to the episode, and the episode's current file is not the broken file.
+	// The repair stops: nothing is failed, deleted, searched or moved.
+	ErrRepairTargetChanged = fmt.Errorf("repair target changed in ARR")
 )
 
 // ConfigInstance represents an arrs instance from configuration

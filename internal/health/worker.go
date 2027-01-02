@@ -1517,6 +1517,15 @@ func (hw *HealthWorker) triggerFileRepair(ctx context.Context, item *database.Fi
 			return repairOutcomeDeleted, nil
 		}
 
+		// ErrRepairTargetChanged: the ARR no longer links the file id the repair held and its
+		// current file is a different one, so nothing was failed, deleted or searched. Moving
+		// the metadata now would leave a dead library link. Keep the file in place.
+		if errors.Is(err, arrs.ErrRepairTargetChanged) {
+			slog.WarnContext(ctx, "ARR repair target changed; leaving file in place, no metadata move",
+				"file_path", filePath, "path_for_rescan", pathForRescan, "arr_error", err)
+			return repairOutcomeCorrupted, err
+		}
+
 		// ErrPathMatchFailed only means AltMount could not match its rescan path against the
 		// ARR library/queue. The ARR routinely renames and reorganizes imported files (symlink
 		// libraries, custom naming), so a path miss is NOT a reliable orphan signal: treating
@@ -1585,6 +1594,12 @@ func (hw *HealthWorker) retriggerFileRepair(ctx context.Context, item *database.
 				"file_path", filePath, "arr_error", err)
 			hw.cleanupZombieRecord(ctx, item)
 			return repairOutcomeDeleted, nil
+		}
+
+		if errors.Is(err, arrs.ErrRepairTargetChanged) {
+			slog.WarnContext(ctx, "ARR repair target changed on re-trigger; leaving file in place, no metadata move",
+				"file_path", filePath, "path_for_rescan", pathForRescan, "arr_error", err)
+			return repairOutcomeCorrupted, err
 		}
 
 		if errors.Is(err, arrs.ErrPathMatchFailed) {
