@@ -1454,6 +1454,13 @@ func (m *Manager) triggerSonarrRescanByPath(ctx context.Context, client clients.
 				}
 			}
 		}
+		// The held id may be stale. A repair that already started
+		// cleanup removed the file itself, so a new id there is a replacement.
+		if len(episodeIDs) > 0 && !stage.CleanupStarted {
+			if err := staleSonarrRepairTarget(ctx, instanceName, episodes, episodeIDs, targetEpisodeFileID, filePath); err != nil {
+				return err
+			}
+		}
 		if len(episodeIDs) > 0 {
 			stage.EpisodeIDs = append([]int64(nil), episodeIDs...)
 		}
@@ -1471,7 +1478,13 @@ func (m *Manager) triggerSonarrRescanByPath(ctx context.Context, client clients.
 				return refreshErr
 			}
 			if len(eligibleIDs) == 0 && !stage.CleanupStarted {
-				return nil
+				// Sonarr may have linked another file since the read above
+				//: a nil here lets the health worker move the file.
+				fresh, err := client.GetSeriesEpisodesContext(ctx, &sonarr.GetEpisode{EpisodeIDs: episodeIDs})
+				if err != nil {
+					return fmt.Errorf("refresh Sonarr repair targets: %w", err)
+				}
+				return staleSonarrRepairTarget(ctx, instanceName, fresh, episodeIDs, targetEpisodeFileID, filePath)
 			}
 			stage.CleanupStarted = true
 			_, exhausted := m.splitEpisodesByBreaker(instanceName, eligibleIDs, event)
@@ -1602,7 +1615,7 @@ func (m *Manager) triggerSonarrRescanByPath(ctx context.Context, client clients.
 // An item whose outputPath is a category root never matches. Deleting a queue
 // item with RemoveFromClient makes the arr delete its output path, so a queue
 // item that reports a category folder as its output would take the whole
-// category with it (#1029), and a prefix match on that folder would select it
+// category with it, and a prefix match on that folder would select it
 // for any file in the category.
 func queueOutputMatches(ctx context.Context, cfg *config.Config, arrType string, queueID int64, outputPath, filePath string) bool {
 	if outputPath == "" {

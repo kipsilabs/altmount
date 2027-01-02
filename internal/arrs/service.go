@@ -30,6 +30,7 @@ var (
 	ErrPathMatchFailed         = model.ErrPathMatchFailed
 	ErrEpisodeAlreadySatisfied = model.ErrEpisodeAlreadySatisfied
 	ErrInstanceNotFound        = model.ErrInstanceNotFound
+	ErrRepairTargetChanged     = model.ErrRepairTargetChanged
 )
 
 // IsTemporarilyUnreachable reports whether err indicates the *arr was only

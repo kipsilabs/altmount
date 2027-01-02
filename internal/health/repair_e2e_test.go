@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"runtime"
 	"sync"
@@ -587,3 +588,40 @@ func TestE2E_FileRepairTriggered_ARRReturnsPathNotFound(t *testing.T) {
 func ptr[T any](v T) *T { return &v }
 
 func (m *mockPoolManager) WaitForIdle(ctx context.Context) error { return ctx.Err() }
+
+// TestE2E_FileRepairTriggered_ARRRepairTargetChanged covers the stale file id case: the ARR no
+// longer links the file id the repair held and its current file is a different
+// one, so nothing was failed, deleted or searched there. The metadata must stay
+// in place: moving it would leave the library link pointing at nothing.
+func TestE2E_FileRepairTriggered_ARRRepairTargetChanged(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks not supported on Windows")
+	}
+	tempDir := t.TempDir()
+	env := newRepairTestEnv(t, tempDir, fmt.Errorf("episode file 500 is no longer linked: %w", arrs.ErrRepairTargetChanged))
+
+	ctx := context.Background()
+	filePath := "series/show.s01e05.mkv"
+	libraryPath := "/media/library/show.s01e05.mkv"
+	maxRetries := 3
+
+	meta := validSegmentMeta(env.metadataService, 1024)
+	require.NoError(t, env.metadataService.WriteFileMetadata(filePath, meta))
+	insertFileHealth(t, env.db, filePath, libraryPath, maxRetries-1, maxRetries)
+
+	require.NoError(t, env.hw.runHealthCheckCycle(ctx))
+
+	env.mockARRs.mu.Lock()
+	callCount := len(env.mockARRs.calls)
+	env.mockARRs.mu.Unlock()
+	assert.Equal(t, 1, callCount)
+
+	fh, err := env.healthRepo.GetFileHealth(ctx, filePath)
+	require.NoError(t, err)
+	require.NotNil(t, fh, "health record must be kept")
+	assert.Equal(t, database.HealthStatusCorrupted, fh.Status)
+
+	original, readErr := env.metadataService.ReadFileMetadata(filePath)
+	require.NoError(t, readErr)
+	assert.NotNil(t, original, "metadata must stay in place when the repair target changed")
+}

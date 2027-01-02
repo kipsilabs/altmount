@@ -45,8 +45,16 @@ type arrStub struct {
 	statuses    map[int64][]string
 	postReplies []arrCommandResponse
 
-	episodeFileID        int64
-	extraEpisodeID       int64
+	episodeFileID  int64
+	deletedFileIDs []int64
+	extraEpisodeID int64
+
+	// After episodeReads reaches flipAfterReads, every episode in
+	// episodeStates is linked to flipToFileID (a file Sonarr re-linked
+	// while a repair was running).
+	episodeReads         int
+	flipAfterReads       int
+	flipToFileID         int64
 	primaryEpisodeID     int64
 	failedHistory        int
 	clearOnDelete        bool
@@ -163,6 +171,12 @@ func (s *arrStub) serve() *httptest.Server {
 					}
 				}
 				_ = json.NewEncoder(w).Encode(rows)
+				s.episodeReads++
+				if s.flipAfterReads > 0 && s.episodeReads == s.flipAfterReads {
+					for _, ep := range s.episodeStates {
+						ep.EpisodeFileID = s.flipToFileID
+					}
+				}
 				return
 			}
 
@@ -197,10 +211,11 @@ func (s *arrStub) serve() *httptest.Server {
 		case strings.HasPrefix(path, "/api/v3/episodeFile/") && r.Method == http.MethodDelete:
 			s.deletes++
 			s.record("delete")
+			var removed int64
+			_, _ = fmt.Sscanf(strings.TrimPrefix(path, "/api/v3/episodeFile/"), "%d", &removed)
+			s.deletedFileIDs = append(s.deletedFileIDs, removed)
 			if s.clearOnDelete {
 				s.episodeFileID = 0
-				var removed int64
-				_, _ = fmt.Sscanf(strings.TrimPrefix(path, "/api/v3/episodeFile/"), "%d", &removed)
 				for _, ep := range s.episodeStates {
 					if ep.EpisodeFileID == removed {
 						ep.EpisodeFileID = 0
